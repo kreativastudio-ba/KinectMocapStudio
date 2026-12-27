@@ -96,6 +96,10 @@ try {
     }
     $Py = "$AppDir\.venv\Scripts\python.exe"
 
+    Write-Host "  Installing PyTorch CUDA 13 (cu130) FIRST (matches ONNX CUDA 13 ABI)..." -ForegroundColor Gray
+    & $uvExe pip install --python $Py --reinstall-package torch --reinstall-package torchvision torch torchvision --index-url https://download.pytorch.org/whl/cu130
+    if ($LASTEXITCODE -ne 0) { throw "PyTorch cu130 install failed." }
+
     Write-Host "  Installing UI, OpenGL, Computer Vision, Hand/Face AI, and Solver packages..." -ForegroundColor Gray
     & $uvExe pip install --python $Py PySide6 PyOpenGL PyOpenGL_accelerate numpy scipy opencv-python-headless Pillow sounddevice mediapipe rtmlib timm einops yacs huggingface_hub colorlog termcolor omegaconf
     if ($LASTEXITCODE -ne 0) { throw "Core Python package install failed." }
@@ -104,10 +108,6 @@ try {
     & $uvExe pip uninstall --python $Py onnxruntime 2>$null
     & $uvExe pip install --python $Py --reinstall "onnxruntime-gpu[cuda,cudnn]"
     if ($LASTEXITCODE -ne 0) { throw "onnxruntime-gpu install failed." }
-
-    Write-Host "  Installing PyTorch CUDA 13 (cu130) for GVHMR (matches ONNX CUDA 13 ABI)..." -ForegroundColor Gray
-    & $uvExe pip install --python $Py torch torchvision --index-url https://download.pytorch.org/whl/cu130
-    if ($LASTEXITCODE -ne 0) { throw "PyTorch cu130 install failed." }
 
     # 5. Optional Blender 5.3+ Add-on installation
     Write-Step "[5/5] Checking Blender 5.3+ add-on installation..."
