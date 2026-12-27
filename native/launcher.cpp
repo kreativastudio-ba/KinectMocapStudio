@@ -124,7 +124,11 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR cmd_line, int) {
     PROCESS_INFORMATION pi{};
 
     HANDLE log_handle = INVALID_HANDLE_VALUE;
-    std::wstring log_path = app_dir + L"\\studio_last_run.log";
+    std::vector<wchar_t> tmp_buf(MAX_PATH + 1, L'\0');
+    DWORD tmp_len = GetTempPathW(static_cast<DWORD>(tmp_buf.size()), tmp_buf.data());
+    std::wstring log_path = (tmp_len > 0)
+        ? (std::wstring(tmp_buf.data(), tmp_len) + L"KinectMocapStudio_last_run.log")
+        : (app_dir + L"\\studio_last_run.log");
     DWORD creation_flags = want_console ? CREATE_NEW_CONSOLE : CREATE_NO_WINDOW;
 
     if (!want_console) {

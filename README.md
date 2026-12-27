@@ -38,7 +38,7 @@ A native Windows desktop motion capture studio that combines **Xbox One Kinect v
 ## Quick Start
 
 ### Option 1: Windows Installer (`.exe`) — Recommended
-Download the latest **`KinectMocapStudio-Setup-v2.0.0-win64.exe`** (or portable `.zip`) from [**GitHub Releases**](https://github.com/kreativastudio-ba/KinectMocapStudio/releases/latest):
+Download the latest **`KinectMocapStudio-Setup-v2.0.1-win64.exe`** (or portable `.zip`) from [**GitHub Releases**](https://github.com/kreativastudio-ba/KinectMocapStudio/releases/latest):
 
 * Bundles the native **`KinectMocapStudio.exe`** launcher and **precompiled `kinect_bridge.dll`** — **no Visual Studio, CMake, Git, or system Python required**.
 * Automatically installs the isolated Python 3.12 + **RTX CUDA 13 (`cu130`)** AI runtime (`PyTorch` + `onnxruntime-gpu` + `MediaPipe` + `GVHMR`) and creates Desktop / Start Menu shortcuts + optional Blender 5.3+ add-on install.
@@ -57,7 +57,7 @@ Then double-click **`KinectMocapStudio.exe`** (or **`launch_studio.bat`**).
 To build the Windows `.exe` installer and portable `.zip` yourself (requires Inno Setup 6):
 
 ```powershell
-.\installer\build_release.ps1 -Version 2.0.0
+.\installer\build_release.ps1 -Version 2.0.1
 ```
 
 > AI model checkpoints (GVHMR, HMR2.0a, ViTPose-H, RTMW3D-x, MediaPipe Hand/Face) download automatically into `models/` on first solve.

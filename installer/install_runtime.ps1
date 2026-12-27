@@ -90,8 +90,32 @@ try {
 
     # 4. Create isolated Python 3.12 venv + install matching CUDA 13 AI stack
     Write-Step "[4/5] Installing Python 3.12 + RTX CUDA 13 AI Runtime (~3.5 GB)..."
+    # CRITICAL on Windows: When installed for All Users (elevated in C:\Program Files), traversing
+    # user-owned NTFS junctions in %APPDATA%\uv\python fails with os error 448 (untrusted mount point).
+    # Keeping UV_PYTHON_INSTALL_DIR inside $AppDir\.uv_python makes the runtime 100% self-contained
+    # and readable by all users without touching user-profile junctions.
+    $env:UV_PYTHON_INSTALL_DIR = "$AppDir\.uv_python"
+    $env:UV_PYTHON_BIN_DIR = "$AppDir\.uv_python\bin"
+    $env:UV_LINK_MODE = "copy"
+    New-Item -ItemType Directory -Force -Path $env:UV_PYTHON_INSTALL_DIR | Out-Null
+
     if (!(Test-Path "$AppDir\.venv\Scripts\python.exe")) {
-        & $uvExe venv --python 3.12 "$AppDir\.venv"
+        Write-Host "  Fetching self-contained CPython 3.12 into .uv_python..." -ForegroundColor Gray
+        & $uvExe python install 3.12
+        if ($LASTEXITCODE -ne 0) { throw "Failed to install managed CPython 3.12." }
+
+        # Resolve the real non-junction cpython-3.12.* directory so uv never traverses a Windows junction
+        $realDir = Get-ChildItem $env:UV_PYTHON_INSTALL_DIR -Directory |
+            Where-Object { -not $_.LinkType -and $_.Name -like 'cpython-3.12.*' } |
+            Sort-Object Name -Descending |
+            Select-Object -First 1
+        $pyTarget = if ($realDir -and (Test-Path (Join-Path $realDir.FullName 'python.exe'))) {
+            Join-Path $realDir.FullName 'python.exe'
+        } else {
+            "3.12"
+        }
+        Write-Host "  Creating .venv using $pyTarget..." -ForegroundColor Gray
+        & $uvExe venv --python $pyTarget "$AppDir\.venv"
         if ($LASTEXITCODE -ne 0) { throw "Failed to create Python 3.12 virtual environment." }
     }
     $Py = "$AppDir\.venv\Scripts\python.exe"

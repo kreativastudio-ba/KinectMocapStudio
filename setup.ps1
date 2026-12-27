@@ -21,7 +21,16 @@ cmake --build "$Root\native\build" --config Release
 Copy-Item "$Root\native\bin\KinectMocapStudio.exe" "$Root\KinectMocapStudio.exe" -Force
 
 Write-Host "=== [3/4] Creating Python 3.12 environment & installing CUDA 13 AI stack ===" -ForegroundColor Cyan
-uv venv --python 3.12 "$Root\.venv"
+$env:UV_PYTHON_INSTALL_DIR = "$Root\.uv_python"
+$env:UV_PYTHON_BIN_DIR = "$Root\.uv_python\bin"
+$env:UV_LINK_MODE = "copy"
+uv python install 3.12
+$realPyDir = Get-ChildItem $env:UV_PYTHON_INSTALL_DIR -Directory -ErrorAction SilentlyContinue |
+    Where-Object { -not $_.LinkType -and $_.Name -like 'cpython-3.12.*' } |
+    Sort-Object Name -Descending |
+    Select-Object -First 1
+$pyArg = if ($realPyDir -and (Test-Path (Join-Path $realPyDir.FullName 'python.exe'))) { Join-Path $realPyDir.FullName 'python.exe' } else { '3.12' }
+uv venv --python $pyArg "$Root\.venv"
 $Py = "$Root\.venv\Scripts\python.exe"
 
 # Install PyTorch CUDA 13 FIRST so timm/etc. never pull CPU-only PyTorch from PyPI!
