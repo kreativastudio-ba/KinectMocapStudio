@@ -424,10 +424,15 @@ class GVHMREngine:
 
         crops_list: List[np.ndarray] = []
         bbx_ds_list: List[np.ndarray] = []
+        last_valid_bgr: Optional[np.ndarray] = None
         for t in range(n_frames):
             if cancel_check and cancel_check():
                 return None
             bgr = reader.read_rgb(t)
+            if bgr is None:
+                bgr = last_valid_bgr if last_valid_bgr is not None else np.zeros((COLOR_H, COLOR_W, 3), dtype=np.uint8)
+            else:
+                last_valid_bgr = bgr
             if color_mirrored:
                 bgr = cv2.flip(bgr, 1)
             rgb = bgr[:, :, ::-1]
@@ -444,10 +449,16 @@ class GVHMREngine:
             crops_list.append(crop_img)
             bbx_ds_list.append(bbx_eff)
 
-        imgs_np = np.stack(crops_list, axis=0)  # (L, 256, 256, 3) uint8 RGB
+        imgs_np = np.stack(crops_list, axis=0)  # (L, 256, 256, 3) uint8 RGB (4x smaller than float32!)
         bbx_xys = torch.from_numpy(np.stack(bbx_ds_list, axis=0)).float()  # (L, 3)
-        imgs_t = ((torch.from_numpy(imgs_np).float() / 255.0 - IMAGE_MEAN) / IMAGE_STD).permute(0, 3, 1, 2)
-        del crops_list, imgs_np
+        del crops_list
+
+        img_mean_dev = IMAGE_MEAN.to(device)
+        img_std_dev = IMAGE_STD.to(device)
+
+        def _batch_to_tensor(start: int, end: int) -> torch.Tensor:
+            xb_u8 = torch.from_numpy(imgs_np[start:end]).to(device, non_blocking=True)
+            return ((xb_u8.float() / 255.0 - img_mean_dev) / img_std_dev).permute(0, 3, 1, 2)
 
         batch_size = 16
 
@@ -470,7 +481,7 @@ class GVHMREngine:
                     return None
                 if progress_cb:
                     progress_cb(min(j + batch_size, n_frames), n_frames, f"GVHMR [2/4] ViTPose-H: {min(j + batch_size, n_frames)}/{n_frames}")
-                xb = imgs_t[j : j + batch_size, :, :, 32:224].to(device)
+                xb = _batch_to_tensor(j, j + batch_size)[:, :, :, 32:224]
                 with torch.amp.autocast("cuda", enabled=(device.type == "cuda")):
                     hm_cat = vitpose_model(torch.cat([xb, xb.flip(3)], dim=0))
                 hm, hm_f = hm_cat.float().chunk(2)
@@ -503,12 +514,12 @@ class GVHMREngine:
                     return None
                 if progress_cb:
                     progress_cb(min(j + batch_size, n_frames), n_frames, f"GVHMR [3/4] HMR2 ViT-H: {min(j + batch_size, n_frames)}/{n_frames}")
-                xb = imgs_t[j : j + batch_size].to(device)
+                xb = _batch_to_tensor(j, j + batch_size)
                 with torch.amp.autocast("cuda", enabled=(device.type == "cuda")):
                     feat = hmr2_model({"img": xb}, feat_mode=True)
                 feat_chunks.append(feat.float().cpu())
         f_imgseq = torch.cat(feat_chunks, dim=0)  # (L, 1024)
-        del hmr2_model, imgs_t
+        del hmr2_model, imgs_np
         if device.type == "cuda":
             torch.cuda.empty_cache()
 

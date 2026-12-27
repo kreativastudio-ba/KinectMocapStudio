@@ -496,14 +496,14 @@ class TakeReader:
         self._depth_index = np.load(self.take_dir / "depth_index.npy")
         self._depth_fp = open(self.take_dir / "depth_stream.bin", "rb")
 
-        kd = np.load(self.take_dir / "kinect_data.npz")
-        self.kinect_data: Dict[str, np.ndarray] = {k: kd[k] for k in kd.files}
+        with np.load(self.take_dir / "kinect_data.npz") as kd:
+            self.kinect_data: Dict[str, np.ndarray] = {k: kd[k] for k in kd.files}
 
         calib_p = self.take_dir / "calibration.npz"
         self.calibration: Optional[Dict[str, np.ndarray]] = None
         if calib_p.exists():
-            c = np.load(calib_p)
-            self.calibration = {k: c[k] for k in c.files}
+            with np.load(calib_p) as c:
+                self.calibration = {k: c[k] for k in c.files}
 
         self.solved: Optional[Dict[str, np.ndarray]] = None
         self.reload_solved()
@@ -511,8 +511,8 @@ class TakeReader:
     def reload_solved(self) -> bool:
         sp = self.take_dir / "solved.npz"
         if sp.exists():
-            s = np.load(sp, allow_pickle=True)
-            self.solved = {k: s[k] for k in s.files}
+            with np.load(sp, allow_pickle=True) as s:
+                self.solved = {k: s[k] for k in s.files}
             return True
         self.solved = None
         return False

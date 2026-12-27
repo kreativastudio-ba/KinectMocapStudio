@@ -191,6 +191,8 @@ class SolveThread(QThread):
             else:
                 self.finished_ok.emit(str(self.take_dir))
         except Exception as exc:
+            import traceback
+            traceback.print_exc()
             self.failed.emit(f"Solve failed: {exc}")
 
 
@@ -1230,6 +1232,7 @@ class MocapStudioWindow(QMainWindow):
         self.btn_cancel_solve.setVisible(True)
         self.prog_solve.setVisible(True)
         self.prog_solve.setValue(0)
+        self.lbl_solve_status.setStyleSheet("color: #8ba0b8; font-size: 11px;")
         self.lbl_solve_status.setText("Starting RTX GPU WholeBody + Depth Solver...")
 
         self._solve_thread = SolveThread(self._current_take_path, self.ai_engine, settings)
@@ -1263,8 +1266,11 @@ class MocapStudioWindow(QMainWindow):
         self.btn_solve.setEnabled(True)
         self.btn_cancel_solve.setVisible(False)
         self.prog_solve.setVisible(False)
+        self.lbl_solve_status.setStyleSheet("color: #ff6b86; font-size: 11px;")
         self.lbl_solve_status.setText(err)
         self.status.showMessage(err)
+        if not err.startswith("Solve cancelled"):
+            QMessageBox.critical(self, "GPU Solver Error", err)
 
     # -----------------------------------------------------------------------
     # Blender 5.3 & BVH Export

@@ -20,7 +20,16 @@ FACE_MODEL_URL = (
 
 
 def preload_cuda_runtime() -> Tuple[str, list]:
-    """Ensure ONNX Runtime preloads NVIDIA CUDA 13 / cuDNN DLLs on Windows."""
+    """Load PyTorch CUDA DLLs before ONNX Runtime CUDA 13 DLLs to prevent Windows cuDNN ABI collisions."""
+    # CRITICAL on Windows: PyTorch (cu126) bundles its own cudnn_cnn64_9.dll / cudnn64_9.dll.
+    # If onnxruntime.preload_dlls() loads CUDA 13's cudnn64_9.dll first, importing torch later
+    # fails with OSError [WinError 127] on torch/lib/cudnn_cnn64_9.dll. Importing torch first
+    # lets both PyTorch CUDA (GVHMR) and ONNX Runtime CUDA (RTMW3D-x) coexist cleanly.
+    try:
+        import torch  # noqa: F401
+    except Exception:
+        pass
+
     import onnxruntime as ort
 
     if hasattr(ort, "preload_dlls"):
