@@ -22,3 +22,15 @@ set_target_properties(kinect_bridge PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY_RELEASE "${CMAKE_SOURCE_DIR}/bin"
     RUNTIME_OUTPUT_DIRECTORY_DEBUG "${CMAKE_SOURCE_DIR}/bin"
 )
+
+# Native Windows GUI Launcher (KinectMocapStudio.exe — zero console window flash)
+add_executable(KinectMocapStudio WIN32 launcher.cpp launcher.rc)
+target_link_libraries(KinectMocapStudio PRIVATE shlwapi user32)
+if (MSVC)
+    set_property(TARGET KinectMocapStudio PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+endif()
+set_target_properties(KinectMocapStudio PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_SOURCE_DIR}/bin"
+    RUNTIME_OUTPUT_DIRECTORY_RELEASE "${CMAKE_SOURCE_DIR}/bin"
+    RUNTIME_OUTPUT_DIRECTORY_DEBUG "${CMAKE_SOURCE_DIR}/bin"
+)

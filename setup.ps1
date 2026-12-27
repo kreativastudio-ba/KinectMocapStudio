@@ -27,8 +27,8 @@ uv pip install --python $Py PySide6 PyOpenGL PyOpenGL_accelerate numpy scipy ope
 # Keep GPU-only ONNX Runtime (remove CPU package pulled by rtmlib)
 uv pip uninstall --python $Py onnxruntime
 uv pip install --python $Py --reinstall "onnxruntime-gpu[cuda,cudnn]"
-# PyTorch CUDA for GVHMR (ViTPose-H + HMR2.0a + RoPE Temporal Transformer)
-uv pip install --python $Py torch torchvision --index-url https://download.pytorch.org/whl/cu126
+# PyTorch CUDA 13 for GVHMR (matches onnxruntime-gpu CUDA 13 / cuDNN 9 ABI cleanly)
+uv pip install --python $Py torch torchvision --index-url https://download.pytorch.org/whl/cu130
 
 Write-Host "=== [4/4] Setup complete! ===" -ForegroundColor Green
 Write-Host "Run .\launch_studio.bat to start Kinect Mocap Studio." -ForegroundColor Yellow

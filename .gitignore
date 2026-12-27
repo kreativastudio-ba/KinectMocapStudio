@@ -7,9 +7,12 @@ __pycache__/
 .pytest_cache/
 *.egg-info/
 
-# Native C++ build artifacts (compiled locally by setup.ps1 / CMake)
+# Native C++ build artifacts & release packages (attached to GitHub Releases, not Git)
 native/build/
 native/bin/
+dist/
+installer/output/
+KinectMocapStudio.exe
 
 # Downloaded AI model checkpoints (~5.5 GB; auto-downloaded on first run)
 models/

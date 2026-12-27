@@ -17,7 +17,7 @@ from app.ai_engine import preload_cuda_runtime
 preload_cuda_runtime()
 
 from PySide6.QtCore import Qt
-from PySide6.QtGui import QSurfaceFormat
+from PySide6.QtGui import QIcon, QSurfaceFormat
 from PySide6.QtWidgets import QApplication
 
 from app.ui.main_window import MocapStudioWindow
@@ -25,6 +25,14 @@ from app.ui.theme import STUDIO_QSS
 
 
 def main() -> int:
+    # Register Windows AppUserModelID so the taskbar displays our custom studio icon cleanly
+    if sys.platform == "win32":
+        try:
+            import ctypes
+            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("KreativaStudio.KinectMocapStudio.1")
+        except Exception:
+            pass
+
     # Request crisp multisampled native OpenGL compatibility surface
     fmt = QSurfaceFormat()
     fmt.setDepthBufferSize(24)
@@ -37,7 +45,10 @@ def main() -> int:
     )
     app = QApplication(sys.argv)
     app.setApplicationName("Kinect Mocap Studio")
-    app.setOrganizationName("KinectMocapStudio")
+    app.setOrganizationName("Kreativa Studio")
+    icon_path = PROJECT_ROOT / "assets" / "kinect_mocap.ico"
+    if icon_path.exists():
+        app.setWindowIcon(QIcon(str(icon_path)))
     app.setStyleSheet(STUDIO_QSS)
 
     win = MocapStudioWindow(PROJECT_ROOT)
