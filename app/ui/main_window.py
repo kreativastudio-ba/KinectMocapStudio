@@ -41,6 +41,7 @@ from PySide6.QtWidgets import (
 )
 
 from app.ai_engine import WholeBodyAIEngine, preload_cuda_runtime
+from app.audio_recorder import AudioPlayer, list_audio_input_devices
 from app.exporter import (
     export_bvh,
     export_mocap_json,
@@ -49,7 +50,9 @@ from app.exporter import (
 )
 from app.kinect_device import COLOR_H, COLOR_W, KinectDevice, KinectFrame, select_primary_body
 from app.recorder import TakeReader, TakeRecorder, TakeSummary, list_takes
+from app.secondary_cam import list_secondary_cameras
 from app.skeleton_def import ARKIT_BLENDSHAPES, BONE_INDEX, STUDIO_BONES, WB
+from app.updater import APP_VERSION, RELEASES_WEB_URL, check_for_updates
 from app.solver import (
     AI_BACKEND_GVHMR,
     AI_BACKEND_KINECT,
@@ -196,6 +199,50 @@ class SolveThread(QThread):
             self.failed.emit(f"Solve failed: {exc}")
 
 
+class BatchSolveThread(QThread):
+    """Sequentially solves a queue of unsolved takes on the RTX GPU."""
+
+    progress = Signal(int, int, str)
+    take_done = Signal(str)
+    finished_all = Signal(int, int)  # (solved_count, total_count)
+    failed = Signal(str)
+
+    def __init__(self, take_dirs: List[Path], ai_engine: WholeBodyAIEngine, settings: SolverSettings):
+        super().__init__()
+        self.take_dirs = list(take_dirs)
+        self.ai_engine = ai_engine
+        self.settings = settings
+        self._cancel = False
+
+    def cancel(self) -> None:
+        self._cancel = True
+
+    def run(self) -> None:
+        done = 0
+        total = len(self.take_dirs)
+        try:
+            for idx, td in enumerate(self.take_dirs):
+                if self._cancel:
+                    break
+                prefix = f"[Batch {idx + 1}/{total}: {td.name}] "
+                res = solve_take(
+                    take_dir=td,
+                    ai_engine=self.ai_engine,
+                    settings=self.settings,
+                    progress_cb=lambda c, t, m, p=prefix: self.progress.emit(c, t, p + m),
+                    cancel_check=lambda: self._cancel,
+                )
+                if res is None:
+                    break
+                done += 1
+                self.take_done.emit(str(td))
+            self.finished_all.emit(done, total)
+        except Exception as exc:
+            import traceback
+            traceback.print_exc()
+            self.failed.emit(f"Batch solve failed: {exc}")
+
+
 # ---------------------------------------------------------------------------
 # Async Live AI Preview Worker (never stalls 30 FPS Kinect capture!)
 # ---------------------------------------------------------------------------
@@ -288,7 +335,7 @@ class MocapStudioWindow(QMainWindow):
         self.addon_path = self.project_root / "blender_addon" / "kinect_mocap_studio_blender.py"
         self.takes_root.mkdir(parents=True, exist_ok=True)
 
-        self.setWindowTitle("Kinect Mocap Studio — Hybrid Kinect v2 + RTX GPU WholeBody")
+        self.setWindowTitle(f"Kinect Mocap Studio v{APP_VERSION} — Hybrid Kinect v2 + RTX CUDA 13")
         self.resize(1540, 940)
 
         # Core backends
@@ -296,6 +343,7 @@ class MocapStudioWindow(QMainWindow):
         self.kinect = KinectDevice()
         self.recorder = TakeRecorder(self.takes_root)
         self.ai_engine = WholeBodyAIEngine(self.models_dir, prefer_cuda=True)
+        self.audio_player = AudioPlayer()
 
         # App state
         self._mode = "live"  # "live" | "review"
@@ -308,7 +356,7 @@ class MocapStudioWindow(QMainWindow):
         self._last_floor = None
         self._live_filter = OneEuroFilter(freq=30.0, min_cutoff=2.0, beta=0.12)
         self._last_live_ai = None
-        self._solve_thread: Optional[SolveThread] = None
+        self._solve_thread: Optional[QThread] = None
 
         # Countdown timer state
         self._countdown_remaining = 0
@@ -356,6 +404,11 @@ class MocapStudioWindow(QMainWindow):
         act_install.triggered.connect(self._install_blender_addon)
         m_blender.addAction(act_install)
 
+        m_help = mb.addMenu("&Help")
+        act_upd = QAction(f"Check for Updates (v{APP_VERSION})...", self)
+        act_upd.triggered.connect(self._check_updates_dialog)
+        m_help.addAction(act_upd)
+
         # Top Studio Toolbar
         tb = QToolBar("Studio Bar")
         tb.setMovable(False)
@@ -402,6 +455,11 @@ class MocapStudioWindow(QMainWindow):
         self.chk_show_solved.setChecked(True)
         self.chk_show_solved.toggled.connect(self._on_display_toggles)
         tb.addWidget(self.chk_show_solved)
+
+        self.chk_mannequin = QCheckBox("3D Mannequin")
+        self.chk_mannequin.setChecked(True)
+        self.chk_mannequin.toggled.connect(self._on_display_toggles)
+        tb.addWidget(self.chk_mannequin)
 
         spacer = QWidget()
         spacer.setSizePolicy(spacer.sizePolicy().horizontalPolicy().Expanding, spacer.sizePolicy().verticalPolicy().Preferred)
@@ -462,6 +520,11 @@ class MocapStudioWindow(QMainWindow):
         take_btns.addWidget(self.btn_demo_take)
         take_btns.addWidget(self.btn_del_take)
         left_lay.addLayout(take_btns)
+
+        self.btn_solve_all = QPushButton("⚡ Solve All Unsolved Takes")
+        self.btn_solve_all.setToolTip("Batch-solve every RAW take in the library sequentially on RTX GPU")
+        self.btn_solve_all.clicked.connect(self._start_batch_solve)
+        left_lay.addWidget(self.btn_solve_all)
         main_split.addWidget(left_frame)
 
         # --- CENTER WORKSPACE: 3D OpenGL Viewport + RGB/Depth/Face Monitors ---
@@ -524,6 +587,30 @@ class MocapStudioWindow(QMainWindow):
         self.combo_countdown.setCurrentIndex(1)
         f.addRow("Countdown:", self.combo_countdown)
 
+        # Synchronized Audio Mic selector (supports Kinect v2 4-Mic Array or studio condenser mic!)
+        row_mic = QHBoxLayout()
+        self.combo_audio_mic = QComboBox()
+        self.btn_ref_mic = QPushButton("↻")
+        self.btn_ref_mic.setFixedWidth(26)
+        self.btn_ref_mic.setToolTip("Refresh audio input devices")
+        self.btn_ref_mic.clicked.connect(self._populate_audio_mics)
+        row_mic.addWidget(self.combo_audio_mic, 1)
+        row_mic.addWidget(self.btn_ref_mic)
+        f.addRow("Audio Mic:", row_mic)
+        self._populate_audio_mics()
+
+        # Optional 2nd USB / Phone Side-Angle Camera
+        row_c2 = QHBoxLayout()
+        self.combo_cam2 = QComboBox()
+        self.combo_cam2.addItem("Disabled (Kinect Only)", -1)
+        self.btn_scan_cam2 = QPushButton("Scan")
+        self.btn_scan_cam2.setFixedWidth(48)
+        self.btn_scan_cam2.setToolTip("Scan for a 2nd USB webcam or phone camera (DroidCam / Camo / Iriun)")
+        self.btn_scan_cam2.clicked.connect(self._scan_secondary_cameras)
+        row_c2.addWidget(self.combo_cam2, 1)
+        row_c2.addWidget(self.btn_scan_cam2)
+        f.addRow("2nd Camera:", row_c2)
+
         self.chk_live_ai = QCheckBox("Live RTX WholeBody + Face Preview")
         self.chk_live_ai.setToolTip("Runs live GPU 133-kpt + 52 ARKit face preview alongside Kinect capture")
         self.chk_live_ai.toggled.connect(self._on_live_ai_toggled)
@@ -578,6 +665,13 @@ class MocapStudioWindow(QMainWindow):
         self.combo_preset.currentTextChanged.connect(self._apply_solver_preset)
         f.addRow("Preset:", self.combo_preset)
 
+        self.combo_target_fps = QComboBox()
+        self.combo_target_fps.addItem("Native Take FPS", 0.0)
+        self.combo_target_fps.addItem("30 FPS (RAGE / GTA Standard)", 30.0)
+        self.combo_target_fps.addItem("60 FPS (Smooth / Slow-Mo)", 60.0)
+        self.combo_target_fps.setCurrentIndex(1)
+        f.addRow("Output FPS:", self.combo_target_fps)
+
         self.chk_highres_hands = QCheckBox("Dedicated Full-Res 1080p 3D Hand AI")
         self.chk_highres_hands.setChecked(True)
         f.addRow(self.chk_highres_hands)
@@ -590,6 +684,10 @@ class MocapStudioWindow(QMainWindow):
         self.chk_face.setChecked(True)
         f.addRow(self.chk_face)
 
+        self.chk_leg_depth = QCheckBox("Full-Body Kinect Leg Depth Fusion")
+        self.chk_leg_depth.setChecked(True)
+        f.addRow(self.chk_leg_depth)
+
         self.chk_footlock = QCheckBox("Hybrid Neural + Floor Foot Lock (2-Bone IK)")
         self.chk_footlock.setChecked(True)
         f.addRow(self.chk_footlock)
@@ -597,6 +695,10 @@ class MocapStudioWindow(QMainWindow):
         self.chk_ground_snap = QCheckBox("Snap Resting Feet to Floor (Z=0)")
         self.chk_ground_snap.setChecked(True)
         f.addRow(self.chk_ground_snap)
+
+        self.chk_trim_only = QCheckBox("Solve Trim Range Only (In → Out, Faster)")
+        self.chk_trim_only.setChecked(False)
+        f.addRow(self.chk_trim_only)
         lay.addWidget(grp_prof)
 
         grp_tune = QGroupBox("Precision Tuning")
@@ -750,12 +852,51 @@ class MocapStudioWindow(QMainWindow):
         self.viewport.show_point_cloud = self.chk_pc.isChecked()
         self.viewport.show_kinect_skeleton = self.chk_show_kinect.isChecked()
         self.viewport.show_solved_skeleton = self.chk_show_solved.isChecked()
+        self.viewport.show_mannequin = self.chk_mannequin.isChecked()
         self.capture_thread.want_point_cloud = self.chk_pc.isChecked()
         self.capture_thread.fg_only_pc = self.chk_pc_fg.isChecked()
         if self._mode == "review" and self._active_reader is not None:
             self._render_review_frame(self._playback_frame)
         else:
             self.viewport.update()
+
+    def _populate_audio_mics(self) -> None:
+        self.combo_audio_mic.clear()
+        self.combo_audio_mic.addItem("None (Video Only)", None)
+        for dev_id, name in list_audio_input_devices():
+            self.combo_audio_mic.addItem(name, dev_id)
+        if self.combo_audio_mic.count() > 1:
+            self.combo_audio_mic.setCurrentIndex(1)
+
+    def _scan_secondary_cameras(self) -> None:
+        self.combo_cam2.clear()
+        self.combo_cam2.addItem("Disabled (Kinect Only)", -1)
+        cams = list_secondary_cameras(max_index=5)
+        for idx, label in cams:
+            self.combo_cam2.addItem(label, idx)
+        self.status.showMessage(f"Found {len(cams)} secondary camera(s)." if cams else "No extra USB/phone cameras detected.")
+
+    def _check_updates_dialog(self) -> None:
+        self.status.showMessage("Checking GitHub for updates...")
+        avail, latest, url_or_err = check_for_updates()
+        if url_or_err.startswith("Could not check"):
+            QMessageBox.warning(self, "Update Check", url_or_err)
+        elif avail:
+            ans = QMessageBox.question(
+                self,
+                "Update Available",
+                f"A new version of Kinect Mocap Studio is available!\n\n"
+                f"Installed: v{APP_VERSION}\nLatest: v{latest}\n\nOpen the GitHub Releases page in your browser?",
+            )
+            if ans == QMessageBox.Yes:
+                import webbrowser
+                webbrowser.open(url_or_err)
+        else:
+            QMessageBox.information(
+                self,
+                "Up to Date",
+                f"You are running the latest version (v{APP_VERSION}).\n\nReleases: {RELEASES_WEB_URL}",
+            )
 
     def _on_live_ai_toggled(self, checked: bool) -> None:
         self.live_ai_worker.set_enabled(checked)
@@ -840,8 +981,15 @@ class MocapStudioWindow(QMainWindow):
         )
         self.depth_monitor.set_depth_frame(frame.depth, frame.body_index)
 
-        # Telemetry & HUD
-        self.lbl_stat_fps.setText(f"{fps:.1f} FPS")
+        # Telemetry & Low-Light Auto-Exposure FPS Warning
+        low_light = (len(self._fps_times) >= 10) and (1.0 < fps < 26.0)
+        warn_txt = f"LOW LIGHT ({fps:.0f} FPS) — Add room light for 30 FPS" if low_light else ""
+        if low_light:
+            self.lbl_stat_fps.setText(f"{fps:.1f} FPS (LOW LIGHT)")
+            self.lbl_stat_fps.setStyleSheet("font-family: Consolas; color: #fbbf24; font-weight: 700;")
+        else:
+            self.lbl_stat_fps.setText(f"{fps:.1f} FPS")
+            self.lbl_stat_fps.setStyleSheet("font-family: Consolas; color: #a7d4f2;")
         self.lbl_stat_bodies.setText(f"{len(frame.bodies)} tracked")
         if self._last_floor is not None:
             self.lbl_stat_floor.setText(f"{fw_m:.2f} m (locked)")
@@ -856,6 +1004,7 @@ class MocapStudioWindow(QMainWindow):
                 countdown="",
                 recording=True,
                 rec_text=f"● REC  {el:05.1f}s  ({fc}f)",
+                warning=warn_txt,
             )
         else:
             self.lbl_stat_rec.setText("Idle")
@@ -865,6 +1014,7 @@ class MocapStudioWindow(QMainWindow):
                 f"{fps:.1f} FPS • {len(frame.bodies)} body • Floor {fw_m:.2f}m",
                 countdown=cd_txt,
                 recording=False,
+                warning=warn_txt,
             )
 
     def _on_live_ai_result(self, ai_res, frame: KinectFrame) -> None:
@@ -971,12 +1121,25 @@ class MocapStudioWindow(QMainWindow):
     def _begin_recording_now(self) -> None:
         raw_name = self.edit_take_name.text().strip()
         safe_name = "".join(c if c.isalnum() or c in "-_" else "_" for c in raw_name) if raw_name else None
-        self.recorder.start(name=safe_name)
+        mic_idx = self.combo_audio_mic.currentData()
+        cam2_idx = int(self.combo_cam2.currentData() if self.combo_cam2.currentData() is not None else -1)
+        self.recorder.start(
+            name=safe_name,
+            audio_device_index=mic_idx,
+            enable_audio=(mic_idx is not None),
+            secondary_cam_index=cam2_idx,
+        )
         _beep(1320, 260)
         self.btn_record.setText("■ STOP RECORDING  [F9]")
         self.btn_record.setProperty("recording", True)
         self.btn_record.style().polish(self.btn_record)
-        self.status.showMessage("Recording raw 1080p RGB + 16-bit Depth + Kinect Skeleton...")
+        extras = []
+        if mic_idx is not None:
+            extras.append("Audio WAV")
+        if cam2_idx >= 0:
+            extras.append("2nd Cam")
+        ext_txt = (" + " + " + ".join(extras)) if extras else ""
+        self.status.showMessage(f"Recording raw 1080p RGB + 16-bit Depth + Kinect Skeleton{ext_txt}...")
 
     def _stop_recording(self) -> None:
         take_dir = self.recorder.stop()
@@ -999,7 +1162,12 @@ class MocapStudioWindow(QMainWindow):
         target_row = -1
         for i, t in enumerate(takes):
             badge = "✓ SOLVED" if t.solved else "RAW"
-            txt = f"{t.name}\n{t.duration_sec:.1f}s • {t.frame_count}f @ {t.fps:.0f}fps   [{badge}]"
+            tags = ""
+            if (t.path / "audio.wav").exists():
+                tags += " 🎙"
+            if (t.path / "cam2.avi").exists():
+                tags += " 📷2"
+            txt = f"{t.name}{tags}\n{t.duration_sec:.1f}s • {t.frame_count}f @ {t.fps:.0f}fps   [{badge}]"
             item = QListWidgetItem(txt)
             item.setData(Qt.UserRole, str(t.path))
             if t.thumbnail_path and t.thumbnail_path.exists():
@@ -1036,7 +1204,15 @@ class MocapStudioWindow(QMainWindow):
         t_in = int(reader.meta.get("trim_in", 0))
         t_out = int(reader.meta.get("trim_out", max(0, reader.frame_count - 1)))
         fc = reader.solved["foot_contacts"] if reader.solved is not None else None
-        self.timeline.configure(reader.frame_count, reader.fps, t_in, t_out, fc)
+        self.audio_player.load(reader.audio_path)
+        self.timeline.configure(
+            reader.frame_count,
+            reader.fps,
+            t_in,
+            t_out,
+            fc,
+            audio_waveform=reader.waveform_envelope,
+        )
         self._playback_frame = t_in
         self.lbl_export_take.setText(take_dir.name + (" (SOLVED)" if reader.solved is not None else " (RAW)"))
         self._update_export_range_label(t_in, t_out)
@@ -1086,25 +1262,33 @@ class MocapStudioWindow(QMainWindow):
         else:
             self.viewport.set_point_cloud(None, None)
 
-        # Solved 52-bone rig + face blendshapes
+        # Solved 52-bone rig + face blendshapes (supports resampled 30/60 FPS takes via source_frame_map!)
         wb2 = None
         wbsc = None
         if r.solved is not None:
             s = r.solved
+            if "source_frame_map" in s and len(s["source_frame_map"]) > 0:
+                fmap = s["source_frame_map"]
+                s_idx = int(fmap[min(idx, len(fmap) - 1)])
+            else:
+                s_idx = min(idx, len(s["joint_world_positions"]) - 1)
+            s_idx = int(np.clip(s_idx, 0, len(s["joint_world_positions"]) - 1))
+            s_fps = float(s["fps"])
             self.viewport.set_solved_pose(
-                s["joint_world_positions"][idx],
-                s["joint_world_tails"][idx],
-                s["foot_contacts"][idx] if "foot_contacts" in s else None,
+                s["joint_world_positions"][s_idx],
+                s["joint_world_tails"][s_idx],
+                s["foot_contacts"][s_idx] if "foot_contacts" in s else None,
+                local_quats=s["local_quats"][s_idx] if "local_quats" in s else None,
             )
-            wb2 = s["wb_2d"][idx] if "wb_2d" in s else None
-            wbsc = s["wb_scores"][idx] if "wb_scores" in s else None
+            wb2 = s["wb_2d"][s_idx] if "wb_2d" in s else None
+            wbsc = s["wb_scores"][s_idx] if "wb_scores" in s else None
             if "face_blendshapes" in s and "face_valid" in s:
-                self.face_monitor.set_blendshapes(s["face_blendshapes"][idx], bool(np.any(s["face_valid"])))
+                self.face_monitor.set_blendshapes(s["face_blendshapes"][s_idx], bool(np.any(s["face_valid"])))
             else:
                 self.face_monitor.set_blendshapes(None, False)
             self.viewport.set_hud(
                 "PLAYBACK • SOLVED RIG",
-                f"{r.take_dir.name}  |  Frame {idx}/{r.frame_count - 1}  |  52 Bones + 52 Face",
+                f"{r.take_dir.name}  |  Frame {idx}/{r.frame_count - 1}  |  52 Bones @ {s_fps:.0f}fps + 52 Face",
             )
         else:
             self.viewport.set_solved_pose(None, None, None)
@@ -1137,8 +1321,10 @@ class MocapStudioWindow(QMainWindow):
         if self._playing and self._active_reader is not None:
             interval_ms = max(8, int(round(1000.0 / max(1.0, self._active_reader.fps * self._playback_speed))))
             self._play_timer.start(interval_ms)
+            self.audio_player.play_from(self._playback_frame / max(1.0, self._active_reader.fps), self._playback_speed)
         else:
             self._play_timer.stop()
+            self.audio_player.stop()
 
     def _on_playback_step(self) -> None:
         if self._active_reader is None:
@@ -1149,11 +1335,14 @@ class MocapStudioWindow(QMainWindow):
         nxt = self._playback_frame + 1
         if nxt > t_out:
             nxt = t_in
+            self.audio_player.play_from(nxt / max(1.0, self._active_reader.fps), self._playback_speed)
         self.timeline.set_frame_silent(nxt)
         self._render_review_frame(nxt)
 
     def _on_timeline_seek(self, idx: int) -> None:
         self._render_review_frame(idx)
+        if self._playing and self._active_reader is not None:
+            self.audio_player.play_from(idx / max(1.0, self._active_reader.fps), self._playback_speed)
 
     def _step_frame(self, delta: int) -> None:
         if self._mode != "review" or self._active_reader is None:
@@ -1205,6 +1394,7 @@ class MocapStudioWindow(QMainWindow):
 
     def _gather_solver_settings(self) -> SolverSettings:
         backend = self.combo_ai_backend.currentText()
+        tgt_fps = float(self.combo_target_fps.currentData() or 0.0)
         return SolverSettings(
             preset=self.combo_preset.currentText(),
             ai_backend=backend,
@@ -1213,11 +1403,50 @@ class MocapStudioWindow(QMainWindow):
             enable_fingers=self.chk_fingers.isChecked(),
             enable_face=self.chk_face.isChecked(),
             depth_fusion_weight=self.slider_depth_w.value() / 100.0,
+            refine_legs_with_depth=self.chk_leg_depth.isChecked(),
             smoothing_window=self.spin_smooth.value(),
             enable_foot_lock=self.chk_footlock.isChecked(),
             foot_speed_thresh=self.spin_foot_spd.value(),
             ground_snap=self.chk_ground_snap.isChecked(),
+            target_fps=tgt_fps,
+            solve_trim_only=self.chk_trim_only.isChecked(),
         )
+
+    def _start_batch_solve(self) -> None:
+        if self._solve_thread is not None and self._solve_thread.isRunning():
+            return
+        unsolved = [t.path for t in list_takes(self.takes_root) if not t.solved]
+        if not unsolved:
+            QMessageBox.information(self, "Batch Solve", "All takes in the Take Library are already solved!")
+            return
+        self._set_playing(False)
+        self.set_mode("review")
+        settings = self._gather_solver_settings()
+        self.btn_solve.setEnabled(False)
+        self.btn_solve_all.setEnabled(False)
+        self.btn_cancel_solve.setVisible(True)
+        self.prog_solve.setVisible(True)
+        self.prog_solve.setValue(0)
+        self.lbl_solve_status.setStyleSheet("color: #8ba0b8; font-size: 11px;")
+        self.lbl_solve_status.setText(f"Starting Batch GPU Solve for {len(unsolved)} unsolved take(s)...")
+
+        bt = BatchSolveThread(unsolved, self.ai_engine, settings)
+        bt.progress.connect(self._on_solve_progress)
+        bt.take_done.connect(lambda p: self.refresh_takes(select_path=Path(p)))
+        bt.finished_all.connect(self._on_batch_done)
+        bt.failed.connect(self._on_solve_failed)
+        self._solve_thread = bt
+        bt.start()
+
+    def _on_batch_done(self, done: int, total: int) -> None:
+        self.btn_solve.setEnabled(True)
+        self.btn_solve_all.setEnabled(True)
+        self.btn_cancel_solve.setVisible(False)
+        self.prog_solve.setVisible(False)
+        self.refresh_takes(select_path=self._current_take_path)
+        msg = f"Batch solve complete: {done}/{total} take(s) solved on RTX GPU!"
+        self.lbl_solve_status.setText(msg)
+        self.status.showMessage(msg)
 
     def _start_solve(self) -> None:
         if self._current_take_path is None:
@@ -1229,6 +1458,7 @@ class MocapStudioWindow(QMainWindow):
         self._set_playing(False)
         settings = self._gather_solver_settings()
         self.btn_solve.setEnabled(False)
+        self.btn_solve_all.setEnabled(False)
         self.btn_cancel_solve.setVisible(True)
         self.prog_solve.setVisible(True)
         self.prog_solve.setValue(0)
@@ -1253,6 +1483,7 @@ class MocapStudioWindow(QMainWindow):
 
     def _on_solve_done(self, take_dir_str: str) -> None:
         self.btn_solve.setEnabled(True)
+        self.btn_solve_all.setEnabled(True)
         self.btn_cancel_solve.setVisible(False)
         self.prog_solve.setVisible(False)
         p = Path(take_dir_str)
@@ -1264,6 +1495,7 @@ class MocapStudioWindow(QMainWindow):
 
     def _on_solve_failed(self, err: str) -> None:
         self.btn_solve.setEnabled(True)
+        self.btn_solve_all.setEnabled(True)
         self.btn_cancel_solve.setVisible(False)
         self.prog_solve.setVisible(False)
         self.lbl_solve_status.setStyleSheet("color: #ff6b86; font-size: 11px;")
@@ -1326,6 +1558,7 @@ class MocapStudioWindow(QMainWindow):
             trim_out=self.timeline.track.trim_out,
             include_fingers=self.chk_exp_fingers.isChecked(),
             include_face=self.chk_exp_face.isChecked(),
+            audio_path=r.audio_path,
         )
         self.status.showMessage(f"Exported Studio Package: {out}")
         QMessageBox.information(self, "Mocap Package Exported", f"Saved lossless Blender/RAGE package to:\n{out}")
@@ -1342,6 +1575,7 @@ class MocapStudioWindow(QMainWindow):
             trim_out=self.timeline.track.trim_out,
             include_fingers=self.chk_exp_fingers.isChecked(),
             include_face=self.chk_exp_face.isChecked(),
+            audio_path=r.audio_path,
         )
         ok, msg = launch_in_blender(out, self.addon_path)
         self.status.showMessage(msg)
@@ -1389,6 +1623,7 @@ class MocapStudioWindow(QMainWindow):
 
     def closeEvent(self, event) -> None:
         self._set_playing(False)
+        self.audio_player.stop()
         if self.recorder.is_recording:
             self.recorder.stop()
         if self._active_reader is not None:

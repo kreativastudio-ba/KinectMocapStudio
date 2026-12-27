@@ -13,23 +13,24 @@ Features:
 
 bl_info = {
     "name": "Kinect Mocap Studio (RAGE / GTA)",
-    "author": "Kinect Mocap Studio",
-    "version": (1, 0, 0),
+    "author": "Kreativa Studio",
+    "version": (2, 0, 0),
     "blender": (4, 2, 0),
     "location": "View3D > Sidebar (N) > Kinect Mocap",
-    "description": "Import 52-bone + 52 ARKit face mocap takes and retarget to RAGE / GTA 6 / custom rigs.",
+    "description": "Import 52-bone + 52 ARKit face + WAV audio mocap takes; retarget & bake for RAGE / GTA 6 / Unreal / Mixamo.",
     "category": "Animation",
 }
 
 import json
+import math
 from pathlib import Path
 import re
 from typing import Dict, List, Optional, Tuple
 
 import bpy
-from bpy.props import BoolProperty, EnumProperty, PointerProperty, StringProperty
-from bpy_extras.io_utils import ImportHelper
-from mathutils import Matrix, Quaternion, Vector
+from bpy.props import BoolProperty, EnumProperty, FloatProperty, PointerProperty, StringProperty
+from bpy_extras.io_utils import ExportHelper, ImportHelper
+from mathutils import Euler, Matrix, Quaternion, Vector
 
 
 # ---------------------------------------------------------------------------
@@ -141,6 +142,41 @@ MIXAMO_MAP: Dict[str, str] = {
     "RightPinky1": "mixamorig:RightHandPinky1", "RightPinky2": "mixamorig:RightHandPinky2", "RightPinky3": "mixamorig:RightHandPinky3",
 }
 
+UNREAL_MANNEQUIN_MAP: Dict[str, str] = {
+    "Hips": "pelvis",
+    "Spine": "spine_01",
+    "Spine1": "spine_02",
+    "Spine2": "spine_03",
+    "Neck": "neck_01",
+    "Head": "head",
+    "LeftShoulder": "clavicle_l",
+    "LeftUpperArm": "upperarm_l",
+    "LeftLowerArm": "lowerarm_l",
+    "LeftHand": "hand_l",
+    "RightShoulder": "clavicle_r",
+    "RightUpperArm": "upperarm_r",
+    "RightLowerArm": "lowerarm_r",
+    "RightHand": "hand_r",
+    "LeftUpperLeg": "thigh_l",
+    "LeftLowerLeg": "calf_l",
+    "LeftFoot": "foot_l",
+    "LeftToes": "ball_l",
+    "RightUpperLeg": "thigh_r",
+    "RightLowerLeg": "calf_r",
+    "RightFoot": "foot_r",
+    "RightToes": "ball_r",
+    "LeftThumb1": "thumb_01_l", "LeftThumb2": "thumb_02_l", "LeftThumb3": "thumb_03_l",
+    "LeftIndex1": "index_01_l", "LeftIndex2": "index_02_l", "LeftIndex3": "index_03_l",
+    "LeftMiddle1": "middle_01_l", "LeftMiddle2": "middle_02_l", "LeftMiddle3": "middle_03_l",
+    "LeftRing1": "ring_01_l", "LeftRing2": "ring_02_l", "LeftRing3": "ring_03_l",
+    "LeftPinky1": "pinky_01_l", "LeftPinky2": "pinky_02_l", "LeftPinky3": "pinky_03_l",
+    "RightThumb1": "thumb_01_r", "RightThumb2": "thumb_02_r", "RightThumb3": "thumb_03_r",
+    "RightIndex1": "index_01_r", "RightIndex2": "index_02_r", "RightIndex3": "index_03_r",
+    "RightMiddle1": "middle_01_r", "RightMiddle2": "middle_02_r", "RightMiddle3": "middle_03_r",
+    "RightRing1": "ring_01_r", "RightRing2": "ring_02_r", "RightRing3": "ring_03_r",
+    "RightPinky1": "pinky_01_r", "RightPinky2": "pinky_02_r", "RightPinky3": "pinky_03_r",
+}
+
 
 def _norm_name(s: str) -> str:
     return re.sub(r"[^a-z0-9]+", "", s.lower())
@@ -156,11 +192,13 @@ def auto_detect_bone_map(src_arm_obj, tgt_arm_obj, preset: str = "AUTO") -> Dict
 
     if preset == "RAGE":
         return {k: tgt_exact[v] for k, v in RAGE_PED_MAP.items() if k in src_names and v in tgt_exact}
+    if preset == "UNREAL":
+        return {k: tgt_exact[v] for k, v in UNREAL_MANNEQUIN_MAP.items() if k in src_names and v in tgt_exact}
     if preset == "MIXAMO":
         return {k: tgt_exact[v] for k, v in MIXAMO_MAP.items() if k in src_names and v in tgt_exact}
 
-    # AUTO: Try RAGE first, then Mixamo, then exact/normalized, then smart anatomical heuristics
-    for candidate_map in (RAGE_PED_MAP, MIXAMO_MAP):
+    # AUTO: Try RAGE, Unreal Mannequin, then Mixamo, then exact/normalized, then smart anatomical heuristics
+    for candidate_map in (RAGE_PED_MAP, UNREAL_MANNEQUIN_MAP, MIXAMO_MAP):
         hits = {k: tgt_exact[v] for k, v in candidate_map.items() if k in src_names and v in tgt_exact}
         if len(hits) >= 12:
             return hits
@@ -371,12 +409,28 @@ def import_mocap_json(filepath: str, context=None):
             vals = [float(face_vals[t][ch_i]) for t in range(n_frames)]
             _batch_write_fcurve(fcurves, f'["{prop_name}"]', 0, frames, vals)
 
+    # Import synchronized audio.wav into Blender Video Sequencer if present!
+    audio_wav = data.get("audio_wav", "")
+    if audio_wav and Path(audio_wav).exists():
+        try:
+            if scene.sequence_editor is None:
+                scene.sequence_editor_create()
+            se = scene.sequence_editor
+            seq_coll = se.strips if hasattr(se, "strips") else getattr(se, "sequences", None)
+            if seq_coll is not None:
+                strip = seq_coll.new_sound(name=f"Audio_{take_name}", filepath=str(Path(audio_wav)), channel=1, frame_start=1)
+                off_sec = float(data.get("audio_offset_sec", 0.0))
+                if off_sec > 0.0:
+                    strip.frame_offset_start = int(round(off_sec * fps))
+        except Exception:
+            pass
+
     scene.frame_set(1)
     return arm_obj
 
 
 # ---------------------------------------------------------------------------
-# 1-Click Rest-Compensated World-Delta Retargeter (RAGE / GTA 6 / Custom Rigs)
+# 1-Click Rest-Compensated World-Delta Retargeter (RAGE / GTA 6 / Unreal / Custom)
 # ---------------------------------------------------------------------------
 def retarget_animation(
     context,
@@ -385,11 +439,16 @@ def retarget_animation(
     bone_map: Dict[str, str],
     split_rage_root: bool = True,
     scale_root_motion: bool = True,
+    yaw_offset_deg: float = 0.0,
+    arm_rest_offset_deg: float = 0.0,
+    pelvis_z_offset: float = 0.0,
+    root_motion_scale: float = 1.0,
+    decimate_tol: float = 0.0,
 ):
     """Bake rest-pose-compensated world rotation transfer from src_obj -> tgt_obj.
 
-    Works accurately even across A-pose <-> T-pose, arbitrary RAGE/GTA 6 bone rolls,
-    and different spine counts!
+    Supports A-pose <-> T-pose alignment offsets, global yaw offset, RAGE SKEL_ROOT travel split,
+    and optional error-bounded keyframe decimation for compact RAGE/FBX clips.
     """
     scene = context.scene
     f_start, f_end = scene.frame_start, scene.frame_end
@@ -413,13 +472,12 @@ def retarget_animation(
     tgt_ordered = sorted(tgt_obj.data.bones, key=depth)
     src_rest_3 = {b.name: b.matrix_local.to_3x3().normalized() for b in src_obj.data.bones}
     tgt_rest_3 = {b.name: b.matrix_local.to_3x3().normalized() for b in tgt_obj.data.bones}
-    tgt_rest_mat = {b.name: b.matrix_local.copy() for b in tgt_obj.data.bones}
 
-    # Find Hips/Pelvis & optional SKEL_ROOT on target
+    # Find Hips/Pelvis & optional SKEL_ROOT / mover on target
     tgt_hips_name = bone_map.get("Hips")
     rage_root_name = None
     if split_rage_root:
-        for cand in ("SKEL_ROOT", "root", "Root", "ROOT"):
+        for cand in ("SKEL_ROOT", "mover", "root", "Root", "ROOT"):
             if cand in tgt_obj.pose.bones and cand != tgt_hips_name:
                 rage_root_name = cand
                 break
@@ -433,10 +491,13 @@ def retarget_animation(
     )
     height_scale = (tgt_hips_z / src_hips_z) if scale_root_motion else 1.0
 
+    R_yaw = Matrix.Rotation(math.radians(yaw_offset_deg), 3, "Z")
+    R_arm_l = Matrix.Rotation(math.radians(arm_rest_offset_deg), 3, "Y")
+    R_arm_r = Matrix.Rotation(math.radians(-arm_rest_offset_deg), 3, "Y")
+
     for pb in tgt_obj.pose.bones:
         pb.rotation_mode = "QUATERNION"
 
-    # Collect per-frame target pose quaternions & root translations
     out_quats: Dict[str, List[Quaternion]] = {tb.name: [] for tb in tgt_ordered if tb.name in tgt_to_src}
     out_hips_loc: List[Vector] = []
     out_root_loc: List[Vector] = []
@@ -448,12 +509,17 @@ def retarget_animation(
         deps = context.evaluated_depsgraph_get()
         src_eval = src_obj.evaluated_get(deps)
 
-        # Compute source world rotation deltas W_src[s] = M_posed_3 @ M_rest_3^T
+        # Compute source world rotation deltas W_src[s] = R_yaw @ M_posed_3 @ M_rest_3^T
         src_W: Dict[str, Matrix] = {}
         for s_name in bone_map.keys():
             if s_name in src_eval.pose.bones:
                 m_p3 = src_eval.pose.bones[s_name].matrix.to_3x3().normalized()
-                src_W[s_name] = m_p3 @ src_rest_3[s_name].transposed()
+                w_mat = R_yaw @ (m_p3 @ src_rest_3[s_name].transposed())
+                if s_name == "LeftUpperArm" and abs(arm_rest_offset_deg) > 1e-3:
+                    w_mat = w_mat @ R_arm_l
+                elif s_name == "RightUpperArm" and abs(arm_rest_offset_deg) > 1e-3:
+                    w_mat = w_mat @ R_arm_r
+                src_W[s_name] = w_mat
 
         # Traverse target hierarchy top-down and solve local pose quaternion
         tgt_posed_3: Dict[str, Matrix] = {}
@@ -479,9 +545,10 @@ def retarget_animation(
                 else:
                     tgt_posed_3[tname] = tgt_rest_3[tname]
 
-        # Root motion transfer (with optional SKEL_ROOT XY split for RAGE engine!)
+        # Root motion transfer (with yaw rotation, scale, Z offset & optional SKEL_ROOT XY split for RAGE!)
         if "Hips" in src_eval.pose.bones and tgt_hips_name and tgt_hips_name in tgt_obj.pose.bones:
-            src_disp = (src_eval.pose.bones["Hips"].matrix.translation - src_hips_rest_pos) * height_scale
+            raw_disp = (src_eval.pose.bones["Hips"].matrix.translation - src_hips_rest_pos) * height_scale
+            src_disp = R_yaw @ Vector((raw_disp.x * root_motion_scale, raw_disp.y * root_motion_scale, raw_disp.z + pelvis_z_offset))
             if rage_root_name:
                 xy_world = Vector((src_disp.x, src_disp.y, 0.0))
                 z_world = Vector((0.0, 0.0, src_disp.z))
@@ -490,30 +557,83 @@ def retarget_animation(
             else:
                 out_hips_loc.append(tgt_rest_3[tgt_hips_name].transposed() @ src_disp)
 
+    # Optional Ramer-Douglas-Peucker error-bounded keyframe decimation for compact RAGE/FBX clips
+    def _decimate_curve(xs: List[float], ys: List[float], tol: float) -> Tuple[List[float], List[float]]:
+        if tol <= 1e-6 or len(xs) <= 3:
+            return xs, ys
+        keep = [False] * len(xs)
+        keep[0] = True
+        keep[-1] = True
+        stack = [(0, len(xs) - 1)]
+        while stack:
+            a, b = stack.pop()
+            if b - a <= 1:
+                continue
+            xa, ya = xs[a], ys[a]
+            xb, yb = xs[b], ys[b]
+            dx = max(xb - xa, 1e-6)
+            best_i = -1
+            best_err = 0.0
+            for i in range(a + 1, b):
+                t = (xs[i] - xa) / dx
+                interp = ya + t * (yb - ya)
+                err = abs(ys[i] - interp)
+                if err > best_err:
+                    best_err = err
+                    best_i = i
+            if best_err > tol and best_i > a:
+                keep[best_i] = True
+                stack.append((a, best_i))
+                stack.append((best_i, b))
+        return [xs[i] for i in range(len(xs)) if keep[i]], [ys[i] for i in range(len(ys)) if keep[i]]
+
     # Batch-write clean Blender 5.3 Slotted Action onto Target Armature
     _action, fcurves = _ensure_action_fcurves(tgt_obj, f"Retarget_{src_obj.name}")
 
     for tname, qlist in out_quats.items():
         dp = f'pose.bones["{tname}"].rotation_quaternion'
-        _batch_write_fcurve(fcurves, dp, 0, frames, [q.w for q in qlist])
-        _batch_write_fcurve(fcurves, dp, 1, frames, [q.x for q in qlist])
-        _batch_write_fcurve(fcurves, dp, 2, frames, [q.y for q in qlist])
-        _batch_write_fcurve(fcurves, dp, 3, frames, [q.z for q in qlist])
+        for idx_c, series in enumerate(([q.w for q in qlist], [q.x for q in qlist], [q.y for q in qlist], [q.z for q in qlist])):
+            fx, fy = _decimate_curve(frames, series, decimate_tol)
+            _batch_write_fcurve(fcurves, dp, idx_c, fx, fy)
 
     if out_hips_loc and tgt_hips_name:
         dp = f'pose.bones["{tgt_hips_name}"].location'
-        _batch_write_fcurve(fcurves, dp, 0, frames, [v.x for v in out_hips_loc])
-        _batch_write_fcurve(fcurves, dp, 1, frames, [v.y for v in out_hips_loc])
-        _batch_write_fcurve(fcurves, dp, 2, frames, [v.z for v in out_hips_loc])
+        for idx_c, series in enumerate(([v.x for v in out_hips_loc], [v.y for v in out_hips_loc], [v.z for v in out_hips_loc])):
+            fx, fy = _decimate_curve(frames, series, decimate_tol)
+            _batch_write_fcurve(fcurves, dp, idx_c, fx, fy)
 
     if out_root_loc and rage_root_name:
         dp = f'pose.bones["{rage_root_name}"].location'
-        _batch_write_fcurve(fcurves, dp, 0, frames, [v.x for v in out_root_loc])
-        _batch_write_fcurve(fcurves, dp, 1, frames, [v.y for v in out_root_loc])
-        _batch_write_fcurve(fcurves, dp, 2, frames, [v.z for v in out_root_loc])
+        for idx_c, series in enumerate(([v.x for v in out_root_loc], [v.y for v in out_root_loc], [v.z for v in out_root_loc])):
+            fx, fy = _decimate_curve(frames, series, decimate_tol)
+            _batch_write_fcurve(fcurves, dp, idx_c, fx, fy)
 
     scene.frame_set(f_start)
     return len(out_quats)
+
+
+def export_rage_ready_fbx(context, tgt_obj, out_fbx_path: str, lock_30fps: bool = True) -> str:
+    """Lock to RAGE 30 FPS standard and export selected Target Armature animation as clean game-ready FBX."""
+    scene = context.scene
+    if lock_30fps:
+        scene.render.fps = 30
+    bpy.ops.object.select_all(action="DESELECT")
+    tgt_obj.select_set(True)
+    context.view_layer.objects.active = tgt_obj
+    bpy.ops.export_scene.fbx(
+        filepath=str(out_fbx_path),
+        use_selection=True,
+        object_types={"ARMATURE"},
+        add_leaf_bones=False,
+        bake_anim=True,
+        bake_anim_use_all_bones=True,
+        bake_anim_use_nla_strips=False,
+        bake_anim_use_all_actions=False,
+        bake_anim_simplify_factor=0.5,
+        primary_bone_axis="Y",
+        secondary_bone_axis="X",
+    )
+    return str(out_fbx_path)
 
 
 # ---------------------------------------------------------------------------
@@ -569,20 +689,57 @@ class KMocapSettings(bpy.types.PropertyGroup):
     retarget_preset: EnumProperty(
         name="Target Rig Preset",
         items=[
-            ("AUTO", "Auto-Detect (GTA 6 / RAGE / Mixamo / Custom)", "Smart anatomical bone matcher"),
+            ("AUTO", "Auto-Detect (GTA 6 / RAGE / Unreal / Mixamo / Custom)", "Smart anatomical bone matcher"),
             ("RAGE", "RAGE / GTA Ped (SKEL_*)", "Standard Rockstar RAGE SKEL_* ped hierarchy"),
+            ("UNREAL", "Unreal Mannequin / MetaHuman", "Standard UE4/UE5 Mannequin hierarchy"),
             ("MIXAMO", "Mixamo", "Standard Mixamo humanoid hierarchy"),
         ],
         default="AUTO",
     )
     split_rage_root: BoolProperty(
         name="Split Travel to SKEL_ROOT",
-        description="Moves horizontal XY locomotion onto SKEL_ROOT for RAGE engine animations",
+        description="Moves horizontal XY locomotion onto SKEL_ROOT / mover for RAGE engine animations",
         default=True,
     )
     scale_root_motion: BoolProperty(
         name="Scale Stride to Character Height",
         default=True,
+    )
+    yaw_offset_deg: FloatProperty(
+        name="Facing Yaw Offset (deg)",
+        description="Rotate retargeted facing direction around Z",
+        default=0.0,
+        min=-180.0,
+        max=180.0,
+    )
+    arm_rest_offset_deg: FloatProperty(
+        name="Arm A/T-Pose Offset (deg)",
+        description="Fine-tune shoulder drop/lift when retargeting between T-pose and A-pose rigs",
+        default=0.0,
+        min=-45.0,
+        max=45.0,
+    )
+    pelvis_z_offset: FloatProperty(
+        name="Pelvis Floor Offset (m)",
+        description="Adjust character vertical floor contact offset",
+        default=0.0,
+        min=-0.35,
+        max=0.35,
+    )
+    root_motion_scale: FloatProperty(
+        name="Root Travel Scale",
+        description="Set 0.0 for in-place locomotion cycles, 1.0 for real metric travel",
+        default=1.0,
+        min=0.0,
+        max=2.0,
+    )
+    decimate_tol: FloatProperty(
+        name="Keyframe Simplify Tol",
+        description="Error-bounded keyframe reduction (0 = lossless every frame; 0.002 = compact RAGE clips)",
+        default=0.0,
+        min=0.0,
+        max=0.02,
+        precision=4,
     )
     custom_map_path: StringProperty(
         name="Custom Map JSON",
@@ -631,8 +788,30 @@ class KMOCAP_OT_Retarget(bpy.types.Operator):
             bmap,
             split_rage_root=cfg.split_rage_root,
             scale_root_motion=cfg.scale_root_motion,
+            yaw_offset_deg=cfg.yaw_offset_deg,
+            arm_rest_offset_deg=cfg.arm_rest_offset_deg,
+            pelvis_z_offset=cfg.pelvis_z_offset,
+            root_motion_scale=cfg.root_motion_scale,
+            decimate_tol=cfg.decimate_tol,
         )
         self.report({"INFO"}, f"Retargeted {n} bones onto {cfg.target_armature.name}!")
+        return {"FINISHED"}
+
+
+class KMOCAP_OT_ExportRageFBX(bpy.types.Operator, ExportHelper):
+    bl_idname = "kmocap.export_rage_fbx"
+    bl_label = "Export RAGE / Game-Ready .FBX (30 FPS)"
+    filename_ext = ".fbx"
+    filter_glob: StringProperty(default="*.fbx", options={"HIDDEN"})
+
+    def execute(self, context):
+        cfg = context.scene.kmocap
+        tgt = cfg.target_armature or cfg.source_armature
+        if not tgt:
+            self.report({"ERROR"}, "Select a Target or Source Rig first.")
+            return {"CANCELLED"}
+        out = export_rage_ready_fbx(context, tgt, self.filepath, lock_30fps=True)
+        self.report({"INFO"}, f"Exported RAGE game-ready 30 FPS FBX: {out}")
         return {"FINISHED"}
 
 
@@ -684,15 +863,21 @@ class KMOCAP_PT_MainPanel(bpy.types.Panel):
         box.operator("kmocap.import_take", icon="ARMATURE_DATA")
 
         box2 = layout.box()
-        box2.label(text="2. Retarget to RAGE / GTA 6 Rig", icon="MOD_ARMATURE")
+        box2.label(text="2. Retarget to RAGE / GTA 6 / Unreal", icon="MOD_ARMATURE")
         box2.prop(cfg, "source_armature")
         box2.prop(cfg, "target_armature")
         box2.prop(cfg, "retarget_preset")
         box2.prop(cfg, "split_rage_root")
         box2.prop(cfg, "scale_root_motion")
+        box2.prop(cfg, "yaw_offset_deg")
+        box2.prop(cfg, "arm_rest_offset_deg")
+        box2.prop(cfg, "pelvis_z_offset")
+        box2.prop(cfg, "root_motion_scale")
+        box2.prop(cfg, "decimate_tol")
         box2.prop(cfg, "custom_map_path")
         box2.operator("kmocap.retarget", icon="PLAY")
         box2.operator("kmocap.export_bone_map", icon="FILE_TICK")
+        box2.operator("kmocap.export_rage_fbx", icon="EXPORT")
 
         box3 = layout.box()
         box3.label(text="3. 52 ARKit Face Blendshapes", icon="MESH_MONKEY")
@@ -705,6 +890,7 @@ _CLASSES = (
     KMOCAP_OT_ImportTake,
     KMOCAP_OT_Retarget,
     KMOCAP_OT_ExportDetectedMap,
+    KMOCAP_OT_ExportRageFBX,
     KMOCAP_OT_BindFace,
     KMOCAP_PT_MainPanel,
 )

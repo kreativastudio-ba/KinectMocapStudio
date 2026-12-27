@@ -398,8 +398,11 @@ class GVHMREngine:
         color_mirrored: bool,
         progress_cb: Optional[Callable[[int, int, str], None]] = None,
         cancel_check: Optional[Callable[[], bool]] = None,
+        frame_range: Optional[Tuple[int, int]] = None,
+        max_chunk_frames: int = 1800,
+        chunk_overlap: int = 120,
     ) -> Optional[GVHMROutput]:
-        """Run ViTPose-H + HMR2.0a + GVHMR Temporal Transformer on the full recorded take."""
+        """Run ViTPose-H + HMR2.0a + GVHMR Temporal Transformer (with sliding-window chunking for unlimited length)."""
         import torch
         from scipy.spatial.transform import Rotation
 
@@ -410,22 +413,30 @@ class GVHMREngine:
         )
 
         device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-        n_frames = reader.frame_count
+        total_frames = reader.frame_count
+        if frame_range is not None:
+            f_start = max(0, min(int(frame_range[0]), total_frames - 1))
+            f_end = max(f_start, min(int(frame_range[1]), total_frames - 1))
+        else:
+            f_start, f_end = 0, total_frames - 1
+        n_frames = f_end - f_start + 1
         kd = reader.kinect_data
 
         # 1. Compute smooth person crops (bbx_xys) in un-mirrored 1080p image coordinates
-        bbx_xys_np = self._compute_bbx_xys_from_kinect(kd, color_mirrored, n_frames)
+        bbx_xys_full = self._compute_bbx_xys_from_kinect(kd, color_mirrored, total_frames)
+        bbx_xys_np = bbx_xys_full[f_start : f_end + 1]
 
-        # 2. Extract 256x256 normalized RGB crops cleanly (streaming from rgb.avi, ~180 MB RAM for 340 frames!)
+        # 2. Extract 256x256 normalized RGB crops cleanly (uint8 RAM-efficient)
         from hmr4d.network.hmr2.utils.preproc import crop_and_resize, IMAGE_MEAN, IMAGE_STD
 
         if progress_cb:
-            progress_cb(0, n_frames, "GVHMR [1/4]: Preparing un-mirrored 1080p person crops...")
+            progress_cb(0, n_frames, f"GVHMR [1/4]: Preparing {n_frames} un-mirrored 1080p person crops...")
 
         crops_list: List[np.ndarray] = []
         bbx_ds_list: List[np.ndarray] = []
         last_valid_bgr: Optional[np.ndarray] = None
-        for t in range(n_frames):
+        for local_t in range(n_frames):
+            t = f_start + local_t
             if cancel_check and cancel_check():
                 return None
             bgr = reader.read_rgb(t)
@@ -436,7 +447,7 @@ class GVHMREngine:
             if color_mirrored:
                 bgr = cv2.flip(bgr, 1)
             rgb = bgr[:, :, ::-1]
-            cx, cy, sz = float(bbx_xys_np[t, 0]), float(bbx_xys_np[t, 1]), float(bbx_xys_np[t, 2])
+            cx, cy, sz = float(bbx_xys_np[local_t, 0]), float(bbx_xys_np[local_t, 1]), float(bbx_xys_np[local_t, 2])
             # Anti-alias gently when downscaling large crops
             ds_fac = sz / 256.0 / 2.0
             if ds_fac > 1.1:
@@ -548,35 +559,90 @@ class GVHMREngine:
         else:
             K_np = np.array([[1065.0, 0.0, 960.0], [0.0, 1065.0, 535.0], [0.0, 0.0, 1.0]], dtype=np.float32)
         K_fullimg = torch.from_numpy(K_np)[None, None].expand(1, n_frames, 3, 3).to(device)
+        obs_all = normalize_kp2d(kp2d[None], bbx_xys[None])
+        cliff_all = compute_bbox_info_bedlam(bbx_xys[None].to(device), K_fullimg).cpu()
+        stats = stats_compose.MM_V1_AMASS_LOCAL_BEDLAM_CAM
+        mean = torch.tensor(stats["mean"], dtype=torch.float32, device=device)
+        std = torch.tensor(stats["std"], dtype=torch.float32, device=device)
 
-        obs = normalize_kp2d(kp2d[None], bbx_xys[None]).to(device)
-        cliff_cam = compute_bbox_info_bedlam(bbx_xys[None].to(device), K_fullimg)
-        # Static Kinect camera: angular velocity is identity [1,0,0,0,1,0], which normalizes cleanly to 0!
-        f_cam_angvel = torch.zeros((1, n_frames, 6), dtype=torch.float32, device=device)
+        def _run_denoiser_slice(s0: int, s1: int):
+            ln = s1 - s0
+            f_cam_angvel = torch.zeros((1, ln, 6), dtype=torch.float32, device=device)
+            with torch.no_grad():
+                out = denoiser(
+                    length=torch.tensor([ln], device=device),
+                    obs=obs_all[:, s0:s1].to(device),
+                    f_cliffcam=cliff_all[:, s0:s1].to(device),
+                    f_cam_angvel=f_cam_angvel,
+                    f_imgseq=f_imgseq[None, s0:s1].to(device),
+                )
+                x = out["pred_x"] * std + mean
+                bp_aa = matrix_to_axis_angle(rotation_6d_to_matrix(x[:, :, :126].reshape(1, ln, 21, 6)))[0].cpu().numpy().astype(np.float64)
+                bt = x[:, :, 126:136][0].cpu().numpy().astype(np.float32)
+                goc_aa = matrix_to_axis_angle(rotation_6d_to_matrix(x[:, :, 136:142]))[0].cpu().numpy().astype(np.float64)
+                gogv_aa = matrix_to_axis_angle(rotation_6d_to_matrix(x[:, :, 142:148]))[0].cpu().numpy().astype(np.float64)
+                sc = torch.sigmoid(out["static_conf_logits"])[0].cpu().numpy().astype(np.float32)
+            return bp_aa, goc_aa, gogv_aa, sc, bt
 
-        with torch.no_grad():
-            out = denoiser(
-                length=torch.tensor([n_frames], device=device),
-                obs=obs,
-                f_cliffcam=cliff_cam,
-                f_cam_angvel=f_cam_angvel,
-                f_imgseq=f_imgseq[None].to(device),
-            )
-            stats = stats_compose.MM_V1_AMASS_LOCAL_BEDLAM_CAM
-            mean = torch.tensor(stats["mean"], dtype=torch.float32, device=device)
-            std = torch.tensor(stats["std"], dtype=torch.float32, device=device)
-            x = out["pred_x"] * std + mean
+        def _blend_aa(prev_aa: np.ndarray, next_aa: np.ndarray, w_next: float) -> np.ndarray:
+            q0 = Rotation.from_rotvec(prev_aa).as_quat()
+            q1 = Rotation.from_rotvec(next_aa).as_quat()
+            if float(np.dot(q0, q1)) < 0.0:
+                q1 = -q1
+            qb = (1.0 - w_next) * q0 + w_next * q1
+            qb /= max(float(np.linalg.norm(qb)), 1e-8)
+            return Rotation.from_quat(qb).as_rotvec()
 
-            body_pose_r6d = x[:, :, :126].reshape(1, n_frames, 21, 6)
-            betas = x[:, :, 126:136]
-            global_orient_c_r6d = x[:, :, 136:142]
-            global_orient_gv_r6d = x[:, :, 142:148]
+        chunk_sz = max(240, min(int(max_chunk_frames), 3600))
+        ov = max(16, min(int(chunk_overlap), chunk_sz // 4))
 
-            body_pose_aa = matrix_to_axis_angle(rotation_6d_to_matrix(body_pose_r6d))[0].cpu().numpy().astype(np.float64)
-            global_orient_c_aa = matrix_to_axis_angle(rotation_6d_to_matrix(global_orient_c_r6d))[0].cpu().numpy().astype(np.float64)
-            global_orient_gv_aa = matrix_to_axis_angle(rotation_6d_to_matrix(global_orient_gv_r6d))[0].cpu().numpy().astype(np.float64)
-            static_conf = torch.sigmoid(out["static_conf_logits"])[0].cpu().numpy().astype(np.float32)
-            betas_np = betas[0].cpu().numpy().astype(np.float32)
+        if n_frames <= chunk_sz:
+            body_pose_aa, global_orient_c_aa, global_orient_gv_aa, static_conf, betas_np = _run_denoiser_slice(0, n_frames)
+        else:
+            # Sliding-window overlapping chunk inference for unlimited take lengths (>4,096 frames!)
+            body_pose_aa = np.zeros((n_frames, 21, 3), dtype=np.float64)
+            global_orient_c_aa = np.zeros((n_frames, 3), dtype=np.float64)
+            global_orient_gv_aa = np.zeros((n_frames, 3), dtype=np.float64)
+            static_conf = np.zeros((n_frames, 6), dtype=np.float32)
+            betas_np = np.zeros((n_frames, 10), dtype=np.float32)
+
+            starts: List[int] = []
+            cur = 0
+            while cur < n_frames:
+                starts.append(cur)
+                if cur + chunk_sz >= n_frames:
+                    break
+                cur += (chunk_sz - ov)
+
+            for ci, s0 in enumerate(starts):
+                s1 = min(n_frames, s0 + chunk_sz)
+                if progress_cb:
+                    progress_cb(s1, n_frames, f"GVHMR [4/4] Chunk {ci + 1}/{len(starts)} ({s0}-{s1}/{n_frames})...")
+                bp_c, goc_c, gogv_c, sc_c, bt_c = _run_denoiser_slice(s0, s1)
+                if ci == 0:
+                    body_pose_aa[s0:s1] = bp_c
+                    global_orient_c_aa[s0:s1] = goc_c
+                    global_orient_gv_aa[s0:s1] = gogv_c
+                    static_conf[s0:s1] = sc_c
+                    betas_np[s0:s1] = bt_c
+                else:
+                    prev_end = starts[ci - 1] + chunk_sz
+                    ov_len = max(0, min(prev_end, s1) - s0)
+                    for k in range(ov_len):
+                        w = 0.5 - 0.5 * np.cos(np.pi * (k + 1) / (ov_len + 1))
+                        g_idx = s0 + k
+                        global_orient_c_aa[g_idx] = _blend_aa(global_orient_c_aa[g_idx], goc_c[k], w)
+                        global_orient_gv_aa[g_idx] = _blend_aa(global_orient_gv_aa[g_idx], gogv_c[k], w)
+                        for j_i in range(21):
+                            body_pose_aa[g_idx, j_i] = _blend_aa(body_pose_aa[g_idx, j_i], bp_c[k, j_i], w)
+                        static_conf[g_idx] = (1.0 - w) * static_conf[g_idx] + w * sc_c[k]
+                        betas_np[g_idx] = (1.0 - w) * betas_np[g_idx] + w * bt_c[k]
+                    if ov_len < (s1 - s0):
+                        body_pose_aa[s0 + ov_len : s1] = bp_c[ov_len:]
+                        global_orient_c_aa[s0 + ov_len : s1] = goc_c[ov_len:]
+                        global_orient_gv_aa[s0 + ov_len : s1] = gogv_c[ov_len:]
+                        static_conf[s0 + ov_len : s1] = sc_c[ov_len:]
+                        betas_np[s0 + ov_len : s1] = bt_c[ov_len:]
 
         del denoiser
         if device.type == "cuda":

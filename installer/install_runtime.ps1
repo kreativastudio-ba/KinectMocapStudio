@@ -97,7 +97,7 @@ try {
     $Py = "$AppDir\.venv\Scripts\python.exe"
 
     Write-Host "  Installing UI, OpenGL, Computer Vision, Hand/Face AI, and Solver packages..." -ForegroundColor Gray
-    & $uvExe pip install --python $Py PySide6 PyOpenGL PyOpenGL_accelerate numpy scipy opencv-python-headless Pillow mediapipe rtmlib timm einops yacs huggingface_hub colorlog termcolor omegaconf
+    & $uvExe pip install --python $Py PySide6 PyOpenGL PyOpenGL_accelerate numpy scipy opencv-python-headless Pillow sounddevice mediapipe rtmlib timm einops yacs huggingface_hub colorlog termcolor omegaconf
     if ($LASTEXITCODE -ne 0) { throw "Core Python package install failed." }
 
     Write-Host "  Configuring GPU-only ONNX Runtime (CUDA 13)..." -ForegroundColor Gray

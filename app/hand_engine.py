@@ -32,10 +32,15 @@ def _unit(v: np.ndarray, fb: np.ndarray) -> np.ndarray:
 class HandCropResult:
     valid: bool
     confidence: float
-    world_3d: np.ndarray    # (21, 3) meters, wrist-centered
-    image_2d: np.ndarray    # (21, 2) pixels in full 1080p un-mirrored frame
-    curls: np.ndarray       # (5, 3) radians: [Thumb, Index, Middle, Ring, Pinky] x [seg1, seg2, seg3]
-    splays: np.ndarray      # (5,) radians: lateral abduction/adduction at MCP
+    world_3d: np.ndarray        # (21, 3) meters, wrist-centered
+    image_2d: np.ndarray        # (21, 2) pixels in full 1080p un-mirrored frame
+    curls: np.ndarray           # (5, 3) radians: [Thumb, Index, Middle, Ring, Pinky] x [seg1, seg2, seg3]
+    splays: np.ndarray          # (5,) radians: lateral abduction/adduction at MCP
+    wrist_bend: np.ndarray = None  # (2,) radians: [flexion/extension, radial/ulnar deviation]
+
+    def __post_init__(self):
+        if self.wrist_bend is None:
+            self.wrist_bend = np.zeros((2,), dtype=np.float64)
 
 
 class HighResHandEngine:
@@ -172,7 +177,7 @@ class HighResHandEngine:
         img_2d = np.array([[ix0 + lm.x * cw, iy0 + lm.y * ch] for lm in hlm], dtype=np.float32)
         w3d = np.array([[lm.x, lm.y, lm.z] for lm in hwlm], dtype=np.float32)
 
-        curls, splays = self._solve_hand_angles(w3d, expected_side)
+        curls, splays, wrist_bend = self._solve_hand_angles(w3d, expected_side, elbow_2d, wrist_2d, img_2d)
         return HandCropResult(
             valid=True,
             confidence=conf,
@@ -180,13 +185,21 @@ class HighResHandEngine:
             image_2d=img_2d,
             curls=curls,
             splays=splays,
+            wrist_bend=wrist_bend,
         )
 
     @staticmethod
-    def _solve_hand_angles(w3d: np.ndarray, side: str) -> Tuple[np.ndarray, np.ndarray]:
-        """Compute clean anatomical curls (5,3) & MCP splays (5,) in radians from 21 3D hand world landmarks."""
+    def _solve_hand_angles(
+        w3d: np.ndarray,
+        side: str,
+        elbow_2d: Optional[np.ndarray] = None,
+        wrist_2d: Optional[np.ndarray] = None,
+        img_2d: Optional[np.ndarray] = None,
+    ) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """Compute anatomical curls (5,3), MCP splays (5,), and wrist bend (2,) from 21 3D hand world landmarks."""
         curls = np.zeros((5, 3), dtype=np.float64)
         splays = np.zeros((5,), dtype=np.float64)
+        wrist_bend = np.zeros((2,), dtype=np.float64)
 
         pts = w3d.astype(np.float64)
         wrist = pts[0]
@@ -197,13 +210,28 @@ class HighResHandEngine:
         # Orthonormalize lateral axis in palm plane
         palm_lat = _unit(np.cross(palm_norm, palm_fwd), palm_lat)
 
+        # Estimate subtle natural wrist flexion & deviation relative to forearm direction (clamped safely)
+        if elbow_2d is not None and wrist_2d is not None and img_2d is not None:
+            fa2 = wrist_2d[:2].astype(np.float64) - elbow_2d[:2].astype(np.float64)
+            pa2 = img_2d[9].astype(np.float64) - img_2d[0].astype(np.float64)
+            if float(np.linalg.norm(fa2)) > 25.0 and float(np.linalg.norm(pa2)) > 12.0:
+                fa2 /= float(np.linalg.norm(fa2))
+                pa2 /= float(np.linalg.norm(pa2))
+                cross2 = float(fa2[0] * pa2[1] - fa2[1] * pa2[0])
+                dot2 = float(np.clip(np.dot(fa2, pa2), -1.0, 1.0))
+                ang2 = float(np.arctan2(cross2, dot2))
+                # Gentle clamped wrist pitch/deviation contribution
+                wrist_bend[0] = float(np.clip(ang2 * 0.45, np.deg2rad(-35.0), np.deg2rad(35.0)))
+                # Out-of-plane palm foreshortening proxy for wrist flexion
+                wrist_bend[1] = float(np.clip(palm_fwd[2] * 0.65, np.deg2rad(-25.0), np.deg2rad(25.0)))
+
         # Chains: (finger_idx, (mcp, pip, dip, tip), (max_c1, max_c2, max_c3))
         chains = [
-            (0, (1, 2, 3, 4),   (np.deg2rad(52.0), np.deg2rad(58.0), np.deg2rad(55.0))),
-            (1, (5, 6, 7, 8),   (np.deg2rad(78.0), np.deg2rad(92.0), np.deg2rad(70.0))),
-            (2, (9, 10, 11, 12), (np.deg2rad(78.0), np.deg2rad(92.0), np.deg2rad(70.0))),
-            (3, (13, 14, 15, 16), (np.deg2rad(78.0), np.deg2rad(92.0), np.deg2rad(70.0))),
-            (4, (17, 18, 19, 20), (np.deg2rad(78.0), np.deg2rad(92.0), np.deg2rad(70.0))),
+            (0, (1, 2, 3, 4),   (np.deg2rad(55.0), np.deg2rad(60.0), np.deg2rad(58.0))),
+            (1, (5, 6, 7, 8),   (np.deg2rad(80.0), np.deg2rad(92.0), np.deg2rad(70.0))),
+            (2, (9, 10, 11, 12), (np.deg2rad(80.0), np.deg2rad(92.0), np.deg2rad(70.0))),
+            (3, (13, 14, 15, 16), (np.deg2rad(80.0), np.deg2rad(92.0), np.deg2rad(70.0))),
+            (4, (17, 18, 19, 20), (np.deg2rad(80.0), np.deg2rad(92.0), np.deg2rad(70.0))),
         ]
 
         for f_i, (k0, k1, k2, k3), (m1, m2, m3) in chains:
@@ -221,16 +249,21 @@ class HighResHandEngine:
             curls[f_i, 1] = float(np.clip(max(0.0, a2 - np.deg2rad(4.0)), 0.0, m2))
             curls[f_i, 2] = float(np.clip(max(0.0, a3 - np.deg2rad(4.0)), 0.0, m3))
 
-            if f_i > 0:
+            if f_i == 0:
+                # Thumb CMC opposition / abduction in palm plane
+                t_in_palm = _unit(v1 - np.dot(v1, palm_norm) * palm_norm, palm_fwd)
+                t_lat = float(np.dot(t_in_palm, palm_lat))
+                t_fwd = float(np.dot(t_in_palm, palm_fwd))
+                splays[0] = float(np.clip(np.arctan2(t_lat, max(t_fwd, 0.2)) * 0.5, np.deg2rad(-24.0), np.deg2rad(24.0)))
+            else:
                 # Project proximal phalanx onto palm plane to measure gentle MCP finger splay
-                v1_in_palm = v1 - np.dot(v1, palm_norm) * palm_norm
-                v1_in_palm = _unit(v1_in_palm, palm_fwd)
+                v1_in_palm = _unit(v1 - np.dot(v1, palm_norm) * palm_norm, palm_fwd)
                 lat_comp = float(np.dot(v1_in_palm, palm_lat))
                 fwd_comp = float(np.dot(v1_in_palm, palm_fwd))
                 raw_splay = float(np.arctan2(lat_comp, max(fwd_comp, 0.25)))
                 splays[f_i] = float(np.clip(raw_splay, np.deg2rad(-14.0), np.deg2rad(14.0)))
 
-        return curls, splays
+        return curls, splays, wrist_bend
 
     def close(self) -> None:
         if self._landmarker is not None:

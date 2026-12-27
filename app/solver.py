@@ -64,6 +64,7 @@ class SolverSettings:
     enable_fingers: bool = True
     enable_face: bool = True
     depth_fusion_weight: float = 0.75
+    refine_legs_with_depth: bool = True
     smoothing_window: int = 9
     finger_smoothing_window: int = 7
     face_smoothing_window: int = 5
@@ -72,6 +73,8 @@ class SolverSettings:
     foot_speed_thresh: float = 0.32
     ground_snap: bool = True
     enforce_rigid_bones: bool = True
+    target_fps: float = 0.0          # 0.0 = native take FPS; 30.0 = RAGE/GTA standard; 60.0 = smooth/slow-mo
+    solve_trim_only: bool = False    # True = run GPU AI only on [trim_in .. trim_out] to save 30-50% time
 
     @classmethod
     def from_preset(cls, name: str) -> "SolverSettings":
@@ -1279,6 +1282,83 @@ def _calibrate_skeleton_from_kinect(k_world: np.ndarray, k_state: np.ndarray) ->
     return lengths, offsets
 
 
+def resample_solved_to_fps(
+    solved: Dict[str, np.ndarray],
+    target_fps: float,
+    src_frame_count: int,
+) -> Dict[str, np.ndarray]:
+    """Smoothly resample a solved take to target_fps (e.g. 15->30 or 30->60 FPS) via CubicSpline + Quaternion Slerp."""
+    from scipy.interpolate import CubicSpline
+    from scipy.spatial.transform import Slerp
+
+    src_fps = float(solved["fps"])
+    n_src = int(len(solved["root_positions"]))
+    if target_fps <= 1.0 or n_src < 4 or abs(target_fps - src_fps) < 0.5:
+        out = dict(solved)
+        out["source_frame_map"] = np.arange(src_frame_count, dtype=np.int32)
+        return out
+
+    duration = (n_src - 1) / max(src_fps, 1.0)
+    n_dst = max(2, int(round(duration * target_fps)) + 1)
+    t_src = np.linspace(0.0, duration, n_src)
+    t_dst = np.linspace(0.0, duration, n_dst)
+
+    # 1. CubicSpline root trajectory
+    cs_root = CubicSpline(t_src, solved["root_positions"].astype(np.float64), axis=0, bc_type="natural")
+    root_dst = cs_root(t_dst)
+
+    # 2. Exact SLERP for all 52 bone quaternions with hemisphere continuity
+    q_src = solved["local_quats"].astype(np.float64)
+    n_bones = q_src.shape[1]
+    q_dst = np.zeros((n_dst, n_bones, 4), dtype=np.float64)
+    for b in range(n_bones):
+        slerp = Slerp(t_src, Rotation.from_quat(q_src[:, b]))
+        qb = slerp(t_dst).as_quat()
+        for k in range(1, n_dst):
+            if float(np.dot(qb[k], qb[k - 1])) < 0.0:
+                qb[k] = -qb[k]
+        q_dst[:, b] = qb
+
+    # 3. Linear interpolation for auxiliary channels
+    def _interp_arr(arr: np.ndarray) -> np.ndarray:
+        flat = arr.reshape(n_src, -1).astype(np.float64)
+        res = np.empty((n_dst, flat.shape[1]), dtype=np.float64)
+        for c in range(flat.shape[1]):
+            res[:, c] = np.interp(t_dst, t_src, flat[:, c])
+        return res.reshape((n_dst,) + arr.shape[1:])
+
+    fc_dst = _interp_arr(solved["foot_contacts"]).astype(np.float32)
+    face_dst = np.clip(_interp_arr(solved["face_blendshapes"]), 0.0, 1.0).astype(np.float32)
+    face_val_dst = (_interp_arr(solved["face_valid"].astype(np.float32)) > 0.5).astype(bool)
+    wb2_dst = _interp_arr(solved["wb_2d"]).astype(np.float32)
+    wbs_dst = _interp_arr(solved["wb_scores"]).astype(np.float32)
+
+    # 4. Recompute exact 1:1 FK for resampled frames
+    bone_offsets = solved["bone_offsets"].astype(np.float64)
+    bone_lengths = solved["bone_lengths"].astype(np.float64)
+    fk_h, fk_t = reconstruct_fk(root_dst, q_dst, bone_offsets, bone_lengths)
+
+    # Map raw video frame index -> nearest resampled solved frame index for Review playback
+    src_map = np.clip(np.rint(np.linspace(0, n_dst - 1, max(1, src_frame_count))).astype(np.int32), 0, n_dst - 1)
+
+    out = dict(solved)
+    out.update({
+        "fps": np.array(target_fps, dtype=np.float32),
+        "source_fps": np.array(src_fps, dtype=np.float32),
+        "source_frame_map": src_map,
+        "root_positions": root_dst.astype(np.float32),
+        "local_quats": q_dst.astype(np.float32),
+        "joint_world_positions": fk_h.astype(np.float32),
+        "joint_world_tails": fk_t.astype(np.float32),
+        "foot_contacts": fc_dst,
+        "wb_2d": wb2_dst,
+        "wb_scores": wbs_dst,
+        "face_blendshapes": face_dst,
+        "face_valid": face_val_dst,
+    })
+    return out
+
+
 def solve_take_gvhmr_hybrid(
     take_dir: Path,
     ai_engine: Optional[WholeBodyAIEngine],
@@ -1330,6 +1410,15 @@ def solve_take_gvhmr_hybrid(
         else:
             R_d2c = np.eye(3, dtype=np.float64)
 
+        # Determine solve frame range (Trim-Only Solve saves 30-50% GPU time by skipping walk-in/walk-out!)
+        f_start, f_end = 0, n_frames - 1
+        if settings.solve_trim_only:
+            t_in = int(reader.meta.get("trim_in", 0))
+            t_out = int(reader.meta.get("trim_out", n_frames - 1))
+            if 0 <= t_in < t_out < n_frames and (t_out - t_in + 1) >= 5:
+                f_start, f_end = t_in, t_out
+        n_solve = f_end - f_start + 1
+
         # 2. Run GVHMR (ViTPose-H + HMR2 ViT-H + Temporal SMPL RoPE Transformer) on RTX CUDA!
         gvhmr = GVHMREngine(project_root)
         g_out = gvhmr.infer_take(
@@ -1338,9 +1427,26 @@ def solve_take_gvhmr_hybrid(
             color_mirrored=color_mirrored,
             progress_cb=progress_cb,
             cancel_check=cancel_check,
+            frame_range=(f_start, f_end) if settings.solve_trim_only else None,
         )
         if g_out is None:
             return None
+
+        # Pad GVHMR outputs cleanly to full take length if Trim-Only Solve was enabled
+        if n_solve < n_frames:
+            def _pad_seq(arr: np.ndarray) -> np.ndarray:
+                full = np.empty((n_frames,) + arr.shape[1:], dtype=arr.dtype)
+                full[:f_start] = arr[0]
+                full[f_start : f_end + 1] = arr
+                full[f_end + 1 :] = arr[-1]
+                return full
+            g_out.body_pose_aa = _pad_seq(g_out.body_pose_aa)
+            g_out.global_orient_c_aa = _pad_seq(g_out.global_orient_c_aa)
+            g_out.global_orient_gv_aa = _pad_seq(g_out.global_orient_gv_aa)
+            g_out.static_conf = _pad_seq(g_out.static_conf)
+            g_out.kp2d_std = _pad_seq(g_out.kp2d_std)
+            g_out.bbx_xys = _pad_seq(g_out.bbx_xys)
+            g_out.betas = _pad_seq(g_out.betas)
 
         # 3. Transform Kinect 25-joint metric 3D skeleton to Floor-Aligned World Space
         k_j3d_raw = kd["kinect_joints_3d"].astype(np.float64)
@@ -1396,15 +1502,20 @@ def solve_take_gvhmr_hybrid(
                     R_loc = _clamp_rotation_angle(R_loc, 55.0)
                 local_mats[t, bidx] = R_loc
 
-        # 5. HYBRID KINECT v2 3D DEPTH LIMB REFINEMENT!
-        # Pulls reaching/foreshortened arms cleanly onto Kinect's true metric 3D ToF depth while preserving
-        # 100% of GVHMR's AMASS-trained anatomical shoulder roll, forearm twist, spine, & occlusion handling!
+        # 5. FULL-BODY HYBRID KINECT v2 3D DEPTH LIMB REFINEMENT (Arms + Legs)!
+        # Pulls reaching arms AND crouching/lunging legs cleanly onto Kinect's true metric 3D ToF depth
+        # while preserving 100% of GVHMR's AMASS-trained shoulder roll, forearm twist, spine, & occlusion handling!
         w_d = float(np.clip(settings.depth_fusion_weight, 0.0, 1.0))
         if w_d > 0.01 and np.any(valid_f):
             alpha_arm = w_d * 0.55
+            alpha_leg = (w_d * 0.42) if settings.refine_legs_with_depth else 0.0
             arm_specs = [
                 ("LeftUpperArm",  "LeftLowerArm",  4, 5, 6),
                 ("RightUpperArm", "RightLowerArm", 8, 9, 10),
+            ]
+            leg_specs = [
+                ("LeftUpperLeg",  "LeftLowerLeg",  12, 13, 14),
+                ("RightUpperLeg", "RightLowerLeg", 16, 17, 18),
             ]
             rest_dirs = np.array([b.rest_dir for b in STUDIO_BONES], dtype=np.float64)
 
@@ -1434,7 +1545,6 @@ def solve_take_gvhmr_hybrid(
                                 R_step = Rotation.from_rotvec(rv).as_matrix()
                                 W[ua_i] = R_step @ W[ua_i]
                                 local_mats[t, ua_i] = W[ua_p].T @ W[ua_i]
-                                # Carry child forearm cleanly with refined upper arm
                                 W[la_i] = W[ua_i] @ local_mats[t, la_i]
 
                     # Refine LowerArm toward Kinect tracked Elbow->Wrist vector
@@ -1452,9 +1562,43 @@ def solve_take_gvhmr_hybrid(
                                 R_step = Rotation.from_rotvec(rv).as_matrix()
                                 W[la_i] = R_step @ W[la_i]
                                 R_la_new = W[ua_i].T @ W[la_i]
-                                # Preserve clean forearm twist limits
                                 R_la_new = _clamp_axial_twist(R_la_new, rest_dirs[la_i], 75.0)
                                 local_mats[t, la_i] = R_la_new
+
+                # Full-body Kinect 3D Leg Depth Refinement (crouches, lunges, kicks!)
+                if alpha_leg > 0.01:
+                    for ul_name, ll_name, k_hp, k_kn, k_an in leg_specs:
+                        ul_i, ll_i = BONE_INDEX[ul_name], BONE_INDEX[ll_name]
+                        ul_p = PARENT_INDICES[ul_i]
+                        if k_state[t, k_hp] == 2 and k_state[t, k_kn] == 2:
+                            kv = k_world[t, k_kn] - k_world[t, k_hp]
+                            klen = float(np.linalg.norm(kv))
+                            cal_l = float(bone_lengths[ul_i])
+                            if 0.65 * cal_l <= klen <= 1.40 * cal_l:
+                                d_kin = kv / klen
+                                d_gvh = _unit(W[ul_i] @ rest_dirs[ul_i], d_kin)
+                                ang = float(np.arccos(np.clip(np.dot(d_gvh, d_kin), -1.0, 1.0)))
+                                if ang < np.deg2rad(50.0):
+                                    R_full = _shortest_arc_rotation(d_gvh, d_kin)
+                                    rv = Rotation.from_matrix(R_full).as_rotvec() * alpha_leg
+                                    W[ul_i] = Rotation.from_rotvec(rv).as_matrix() @ W[ul_i]
+                                    local_mats[t, ul_i] = W[ul_p].T @ W[ul_i]
+                                    W[ll_i] = W[ul_i] @ local_mats[t, ll_i]
+                        if k_state[t, k_kn] == 2 and k_state[t, k_an] == 2:
+                            kv = k_world[t, k_an] - k_world[t, k_kn]
+                            klen = float(np.linalg.norm(kv))
+                            cal_l = float(bone_lengths[ll_i])
+                            if 0.65 * cal_l <= klen <= 1.40 * cal_l:
+                                d_kin = kv / klen
+                                d_gvh = _unit(W[ll_i] @ rest_dirs[ll_i], d_kin)
+                                ang = float(np.arccos(np.clip(np.dot(d_gvh, d_kin), -1.0, 1.0)))
+                                if ang < np.deg2rad(50.0):
+                                    R_full = _shortest_arc_rotation(d_gvh, d_kin)
+                                    rv = Rotation.from_matrix(R_full).as_rotvec() * alpha_leg
+                                    W[ll_i] = Rotation.from_rotvec(rv).as_matrix() @ W[ll_i]
+                                    R_ll_new = W[ul_i].T @ W[ll_i]
+                                    R_ll_new = _clamp_axial_twist(R_ll_new, np.array([0.0, -1.0, 0.0]), 12.0)
+                                    local_mats[t, ll_i] = R_ll_new
 
         # 6. Dedicated Full-Res 1080p Hand AI (30 Fingers) + 1080p Face AI (52 ARKit Blendshapes)!
         if progress_cb:
@@ -1469,6 +1613,7 @@ def solve_take_gvhmr_hybrid(
 
         raw_curls = np.zeros((n_frames, 2, 5, 3), dtype=np.float64)
         raw_splays = np.zeros((n_frames, 2, 5), dtype=np.float64)
+        raw_wrist = np.zeros((n_frames, 2, 2), dtype=np.float64)
         hand_valid = np.zeros((n_frames, 2), dtype=bool)
 
         face_bs_all = np.zeros((n_frames, len(ARKIT_BLENDSHAPES)), dtype=np.float32)
@@ -1478,11 +1623,11 @@ def solve_take_gvhmr_hybrid(
         wb_2d_raw_all = np.zeros((n_frames, 133, 2), dtype=np.float32)
         wb_scores_all = np.zeros((n_frames, 133), dtype=np.float32)
 
-        for t in range(n_frames):
+        for local_i, t in enumerate(range(f_start, f_end + 1)):
             if cancel_check and cancel_check():
                 return None
-            if progress_cb and (t % 10 == 0 or t == n_frames - 1):
-                progress_cb(t + 1, n_frames, f"1080p Hands + Face AI: frame {t + 1}/{n_frames}")
+            if progress_cb and (local_i % 10 == 0 or t == f_end):
+                progress_cb(local_i + 1, n_solve, f"1080p Hands + Face AI: frame {local_i + 1}/{n_solve}")
 
             kp17 = g_out.kp2d_std[t]  # (17, 3) in un-mirrored 1080p
             wb_scores_all[t, :17] = kp17[:, 2]
@@ -1497,6 +1642,8 @@ def solve_take_gvhmr_hybrid(
                 continue
 
             rgb_raw = reader.read_rgb(t)
+            if rgb_raw is None:
+                continue
             rgb_std = cv2.flip(rgb_raw, 1) if color_mirrored else rgb_raw
 
             # Dedicated 1080p Left & Right Hand Crops
@@ -1510,6 +1657,7 @@ def solve_take_gvhmr_hybrid(
                         if hres.valid:
                             raw_curls[t, side_i] = hres.curls
                             raw_splays[t, side_i] = hres.splays
+                            raw_wrist[t, side_i] = hres.wrist_bend
                             hand_valid[t, side_i] = True
                             wb_scores_all[t, h0 : h0 + 21] = hres.confidence
                             if color_mirrored:
@@ -1529,15 +1677,20 @@ def solve_take_gvhmr_hybrid(
                     face_bs_all[t] = fbs
                     face_valid_all[t] = True
 
-        # Smooth 30-bone fingers & 52 face blendshapes
+        # Smooth 30-bone fingers, subtle wrist bend & 52 face blendshapes
         hand_states = kd.get("hand_states", np.zeros((n_frames, 2), dtype=np.int32))
         if settings.enable_fingers:
             curls_sm, splays_sm = smooth_hand_sequences(
                 raw_curls, raw_splays, hand_valid, hand_states=hand_states, window=settings.finger_smoothing_window
             )
+            wrist_sm = smooth_tracks_zero_phase(raw_wrist, settings.finger_smoothing_window, polyorder=2)
             f_names = ("Thumb", "Index", "Middle", "Ring", "Pinky")
             for t in range(n_frames):
                 for side_i, (side, s_sign) in enumerate((("Left", 1.0), ("Right", -1.0))):
+                    if hand_valid[t, side_i]:
+                        hb = BONE_INDEX[f"{side}Hand"]
+                        R_wb = Rotation.from_euler("zy", [s_sign * wrist_sm[t, side_i, 0] * 0.35, wrist_sm[t, side_i, 1] * 0.35]).as_matrix()
+                        local_mats[t, hb] = local_mats[t, hb] @ R_wb
                     for f_i, fname in enumerate(f_names):
                         for seg_i in (1, 2, 3):
                             bidx = BONE_INDEX[f"{side}{fname}{seg_i}"]
@@ -1677,7 +1830,14 @@ def solve_take_gvhmr_hybrid(
                     local_quats[k, ul_i] = q_ul
                     local_quats[k, ll_i] = q_ll
 
-            # Recompute final FK after IK foot locking so Viewport <-> BVH <-> Blender are 1:1!
+            # Contact-aware root-height stabilization: damp high-freq pelvis bounce while feet are grounded
+            grounded = np.maximum(foot_contacts[:, 0], foot_contacts[:, 1])
+            if n_frames >= 9 and np.any(grounded > 0.4):
+                y_sm = smooth_tracks_zero_phase(root_positions[:, 1:2], min(11, n_frames | 1), polyorder=2)[:, 0]
+                blend_y = np.clip(grounded * 0.65, 0.0, 0.65)
+                root_positions[:, 1] = (1.0 - blend_y) * root_positions[:, 1] + blend_y * y_sm
+
+            # Recompute final FK after IK foot locking & root stabilization so Viewport <-> BVH <-> Blender are 1:1!
             fk_heads, fk_tails = reconstruct_fk(root_positions, local_quats, bone_offsets, bone_lengths)
 
         solved: Dict[str, np.ndarray] = {
@@ -1694,10 +1854,19 @@ def solve_take_gvhmr_hybrid(
             "wb_scores": wb_scores_all,
             "face_blendshapes": face_bs_all,
             "face_valid": face_valid_all,
+            "solved_trim_range": np.array([f_start, f_end], dtype=np.int32),
         }
+
+        if settings.target_fps > 1.0 and abs(settings.target_fps - fps) >= 0.5:
+            if progress_cb:
+                progress_cb(n_frames, n_frames, f"Resampling solved animation {fps:.1f} -> {settings.target_fps:.0f} FPS (Slerp)...")
+            solved = resample_solved_to_fps(solved, settings.target_fps, src_frame_count=n_frames)
+        else:
+            solved["source_frame_map"] = np.arange(n_frames, dtype=np.int32)
 
         np.savez_compressed(take_dir / "solved.npz", **solved)
         reader.meta["solved"] = True
+        reader.meta["solved_fps"] = float(solved["fps"])
         reader.meta["solver_settings"] = settings.__dict__
         reader.save_meta()
         return solved
@@ -2033,8 +2202,16 @@ def solve_take(
             "face_valid": face_valid_all,
         }
 
+        if settings.target_fps > 1.0 and abs(settings.target_fps - fps) >= 0.5:
+            if progress_cb:
+                progress_cb(n_frames, n_frames, f"Resampling solved animation {fps:.1f} -> {settings.target_fps:.0f} FPS (Slerp)...")
+            solved = resample_solved_to_fps(solved, settings.target_fps, src_frame_count=n_frames)
+        else:
+            solved["source_frame_map"] = np.arange(n_frames, dtype=np.int32)
+
         np.savez_compressed(take_dir / "solved.npz", **solved)
         reader.meta["solved"] = True
+        reader.meta["solved_fps"] = float(solved["fps"])
         reader.meta["solver_settings"] = settings.__dict__
         reader.save_meta()
         return solved

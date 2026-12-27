@@ -32,6 +32,7 @@ class ScrubberTrack(QWidget):
         self._trim_in = 0
         self._trim_out = 0
         self._foot_contacts: Optional[np.ndarray] = None  # (N, 2)
+        self._audio_waveform: Optional[np.ndarray] = None # (B,) float32 [0..1]
         self._drag_mode: Optional[str] = None  # 'head' | 'in' | 'out'
 
     def set_range(self, frame_count: int, trim_in: int = 0, trim_out: Optional[int] = None) -> None:
@@ -50,6 +51,10 @@ class ScrubberTrack(QWidget):
 
     def set_foot_contacts(self, contacts: Optional[np.ndarray]) -> None:
         self._foot_contacts = contacts
+        self.update()
+
+    def set_audio_waveform(self, envelope: Optional[np.ndarray]) -> None:
+        self._audio_waveform = envelope
         self.update()
 
     @property
@@ -136,15 +141,32 @@ class ScrubberTrack(QWidget):
         p.setBrush(QColor("#144c66"))
         p.drawRoundedRect(int(x_in), track_y, max(2, int(x_out - x_in)), track_h, 3, 3)
 
-        # Foot contact bars (Left = cyan-green, Right = emerald)
-        if self._foot_contacts is not None and len(self._foot_contacts) == self._frame_count and self._frame_count > 1:
+        # Synchronized audio waveform envelope inside the scrubber track
+        if self._audio_waveform is not None and len(self._audio_waveform) > 2:
+            env = self._audio_waveform
+            n_b = len(env)
+            usable = max(1.0, w - 2.0 * pad)
+            cy = track_y + track_h * 0.5
+            p.setPen(QPen(QColor(251, 191, 36, 170), 1))
+            for i in range(n_b):
+                amp = float(env[i]) * (track_h * 0.48)
+                if amp < 0.5:
+                    continue
+                xb = int(pad + (i / max(1, n_b - 1)) * usable)
+                p.drawLine(xb, int(cy - amp), xb, int(cy + amp))
+
+        # Foot contact bars (Left = cyan-green, Right = emerald; works across resampled FPS too!)
+        if self._foot_contacts is not None and len(self._foot_contacts) > 1 and self._frame_count > 1:
+            fc = self._foot_contacts
+            n_fc = len(fc)
             usable = max(1.0, w - 2.0 * pad)
             px_step = max(1, int(usable / self._frame_count) + 1)
             for t in range(self._frame_count):
+                fci = min(n_fc - 1, int(round(t * (n_fc - 1) / max(1, self._frame_count - 1))))
                 x = int(self._frame_to_x(t))
-                if self._foot_contacts[t, 0] > 0.3:
+                if fc[fci, 0] > 0.3:
                     p.fillRect(x, track_y + track_h + 3, px_step, 4, QColor("#22d3ee"))
-                if self._foot_contacts[t, 1] > 0.3:
+                if fc[fci, 1] > 0.3:
                     p.fillRect(x, track_y + track_h + 8, px_step, 4, QColor("#34d399"))
 
         # Trim In / Out handles
@@ -254,6 +276,7 @@ class TimelineWidget(QWidget):
         trim_in: int = 0,
         trim_out: Optional[int] = None,
         foot_contacts: Optional[np.ndarray] = None,
+        audio_waveform: Optional[np.ndarray] = None,
     ) -> None:
         self._fps = max(1.0, float(fps))
         self._frame_count = max(1, int(frame_count))
@@ -261,6 +284,7 @@ class TimelineWidget(QWidget):
         self.track.set_range(self._frame_count, trim_in, trim_out)
         self.track.set_current_frame(self._current_frame)
         self.track.set_foot_contacts(foot_contacts)
+        self.track.set_audio_waveform(audio_waveform)
         self._refresh_label()
 
     def set_playing(self, playing: bool) -> None:

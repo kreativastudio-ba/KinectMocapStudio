@@ -34,6 +34,7 @@ class Viewport3D(QOpenGLWidget):
         # Render toggles
         self.show_grid = True
         self.show_point_cloud = True
+        self.show_mannequin = True
         self.show_solved_skeleton = True
         self.show_kinect_skeleton = True
         self.show_fingers = True
@@ -42,12 +43,14 @@ class Viewport3D(QOpenGLWidget):
         # Scene data
         self._solved_heads: Optional[np.ndarray] = None   # (52, 3) float32
         self._solved_tails: Optional[np.ndarray] = None   # (52, 3) float32
+        self._solved_quats: Optional[np.ndarray] = None   # (52, 4) float32 local xyzw
         self._foot_contacts: Optional[np.ndarray] = None  # (2,) float32
         self._kinect_joints: Optional[np.ndarray] = None  # (25, 3) float32 world space
         self._kinect_states: Optional[np.ndarray] = None  # (25,) int32
         self._pc_xyz: Optional[np.ndarray] = None         # (M, 3) float32 world space
         self._pc_rgb: Optional[np.ndarray] = None         # (M, 3) uint8
         self._sensor_pos = np.array([0.0, 1.35, 2.45], dtype=np.float32)
+        self._quadric = None
 
         # HUD overlay state
         self._hud_mode = "LIVE CAPTURE"
@@ -55,6 +58,7 @@ class Viewport3D(QOpenGLWidget):
         self._countdown_text = ""
         self._is_recording = False
         self._rec_text = ""
+        self._warning_text = ""
 
     # --- Public Data Setters ---
     def set_solved_pose(
@@ -62,10 +66,12 @@ class Viewport3D(QOpenGLWidget):
         heads: Optional[np.ndarray],
         tails: Optional[np.ndarray],
         foot_contacts: Optional[np.ndarray] = None,
+        local_quats: Optional[np.ndarray] = None,
     ) -> None:
         self._solved_heads = None if heads is None else np.ascontiguousarray(heads, dtype=np.float32)
         self._solved_tails = None if tails is None else np.ascontiguousarray(tails, dtype=np.float32)
         self._foot_contacts = None if foot_contacts is None else np.asarray(foot_contacts, dtype=np.float32)
+        self._solved_quats = None if local_quats is None else np.asarray(local_quats, dtype=np.float32)
         self.update()
 
     def set_kinect_skeleton(
@@ -96,12 +102,14 @@ class Viewport3D(QOpenGLWidget):
         countdown: str = "",
         recording: bool = False,
         rec_text: str = "",
+        warning: str = "",
     ) -> None:
         self._hud_mode = mode
         self._hud_sub = subtitle
         self._countdown_text = countdown
         self._is_recording = recording
         self._rec_text = rec_text
+        self._warning_text = warning
         self.update()
 
     def set_view_preset(self, preset: str) -> None:
@@ -125,6 +133,15 @@ class Viewport3D(QOpenGLWidget):
         GL.glEnable(GL.GL_LINE_SMOOTH)
         GL.glEnable(GL.GL_POINT_SMOOTH)
         GL.glHint(GL.GL_LINE_SMOOTH_HINT, GL.GL_NICEST)
+        GL.glShadeModel(GL.GL_SMOOTH)
+        GL.glEnable(GL.GL_NORMALIZE)
+        GL.glLightfv(GL.GL_LIGHT0, GL.GL_POSITION, [2.5, 4.0, 3.0, 1.0])
+        GL.glLightfv(GL.GL_LIGHT0, GL.GL_AMBIENT, [0.28, 0.30, 0.34, 1.0])
+        GL.glLightfv(GL.GL_LIGHT0, GL.GL_DIFFUSE, [0.85, 0.88, 0.94, 1.0])
+        GL.glLightfv(GL.GL_LIGHT0, GL.GL_SPECULAR, [0.35, 0.40, 0.48, 1.0])
+        GL.glColorMaterial(GL.GL_FRONT_AND_BACK, GL.GL_AMBIENT_AND_DIFFUSE)
+        self._quadric = GLU.gluNewQuadric()
+        GLU.gluQuadricNormals(self._quadric, GLU.GLU_SMOOTH)
 
     def resizeGL(self, w: int, h: int) -> None:
         GL.glViewport(0, 0, max(1, w), max(1, h))
@@ -155,6 +172,8 @@ class Viewport3D(QOpenGLWidget):
             self._draw_point_cloud()
         if self.show_kinect_skeleton and self._kinect_joints is not None:
             self._draw_kinect_skeleton()
+        if self.show_mannequin and self._solved_heads is not None and self._solved_tails is not None:
+            self._draw_shaded_mannequin()
         if self.show_solved_skeleton and self._solved_heads is not None and self._solved_tails is not None:
             self._draw_solved_skeleton()
 
@@ -259,6 +278,127 @@ class Viewport3D(QOpenGLWidget):
             GL.glVertex3fv(pts[i])
         GL.glEnd()
 
+    def _draw_capsule(self, p0: np.ndarray, p1: np.ndarray, r0: float, r1: float, rgba: tuple) -> None:
+        if self._quadric is None:
+            return
+        v = p1 - p0
+        length = float(np.linalg.norm(v))
+        if length < 1e-4:
+            return
+        GL.glColor4f(*rgba)
+        # Joint cap spheres + tapered cylinder aligned to v
+        GL.glPushMatrix()
+        GL.glTranslatef(float(p0[0]), float(p0[1]), float(p0[2]))
+        GLU.gluSphere(self._quadric, r0, 12, 10)
+        vz = v / length
+        z_axis = np.array([0.0, 0.0, 1.0], dtype=np.float64)
+        dot = float(np.clip(np.dot(z_axis, vz), -1.0, 1.0))
+        if dot < -0.9999:
+            GL.glRotatef(180.0, 1.0, 0.0, 0.0)
+        elif dot < 0.9999:
+            axis = np.cross(z_axis, vz)
+            ang = math.degrees(math.acos(dot))
+            GL.glRotatef(ang, float(axis[0]), float(axis[1]), float(axis[2]))
+        GLU.gluCylinder(self._quadric, r0, r1, length, 14, 1)
+        GL.glPopMatrix()
+
+        GL.glPushMatrix()
+        GL.glTranslatef(float(p1[0]), float(p1[1]), float(p1[2]))
+        GLU.gluSphere(self._quadric, r1, 12, 10)
+        GL.glPopMatrix()
+
+    def _draw_shaded_mannequin(self) -> None:
+        """Draw directional-lit 3D articulated mannequin volumes to inspect torso twist, clipping, & floor contact."""
+        if self._quadric is None:
+            return
+        heads = self._solved_heads.astype(np.float64)
+        tails = self._solved_tails.astype(np.float64)
+
+        GL.glEnable(GL.GL_LIGHTING)
+        GL.glEnable(GL.GL_LIGHT0)
+        GL.glEnable(GL.GL_COLOR_MATERIAL)
+
+        c_torso = (0.34, 0.40, 0.49, 0.92)
+        c_head = (0.46, 0.54, 0.64, 0.94)
+        c_left = (0.14, 0.64, 0.78, 0.90)
+        c_right = (0.76, 0.34, 0.46, 0.90)
+
+        # Torso / Spine / Pelvis / Neck
+        segments = [
+            ("Hips", 0.105, 0.095, c_torso),
+            ("Spine", 0.095, 0.105, c_torso),
+            ("Spine1", 0.105, 0.118, c_torso),
+            ("Spine2", 0.118, 0.088, c_torso),
+            ("Neck", 0.048, 0.046, c_torso),
+            ("LeftShoulder", 0.052, 0.056, c_left),
+            ("RightShoulder", 0.052, 0.056, c_right),
+            ("LeftUpperArm", 0.048, 0.040, c_left),
+            ("LeftLowerArm", 0.039, 0.030, c_left),
+            ("LeftHand", 0.032, 0.026, c_left),
+            ("RightUpperArm", 0.048, 0.040, c_right),
+            ("RightLowerArm", 0.039, 0.030, c_right),
+            ("RightHand", 0.032, 0.026, c_right),
+            ("LeftUpperLeg", 0.072, 0.052, c_left),
+            ("LeftLowerLeg", 0.050, 0.038, c_left),
+            ("LeftFoot", 0.040, 0.032, c_left),
+            ("LeftToes", 0.030, 0.020, c_left),
+            ("RightUpperLeg", 0.072, 0.052, c_right),
+            ("RightLowerLeg", 0.050, 0.038, c_right),
+            ("RightFoot", 0.040, 0.032, c_right),
+            ("RightToes", 0.030, 0.020, c_right),
+        ]
+        for bname, r0, r1, col in segments:
+            bi = BONE_INDEX[bname]
+            self._draw_capsule(heads[bi], tails[bi], r0, r1, col)
+
+        # Sculpted Head oval + forward cyan visor indicator (shows exact head yaw/pitch!)
+        hi = BONE_INDEX["Head"]
+        h_mid = 0.5 * (heads[hi] + tails[hi])
+        GL.glColor4f(*c_head)
+        GL.glPushMatrix()
+        GL.glTranslatef(float(h_mid[0]), float(h_mid[1]), float(h_mid[2]))
+        GLU.gluSphere(self._quadric, 0.095, 16, 14)
+        GL.glPopMatrix()
+
+        # Estimate head forward direction from local_quats FK or shoulder cross product
+        fwd = np.array([0.0, 0.0, 1.0], dtype=np.float64)
+        if self._solved_quats is not None:
+            from scipy.spatial.transform import Rotation
+            from app.skeleton_def import PARENT_INDICES
+            chain = []
+            cur = hi
+            while cur >= 0:
+                chain.append(cur)
+                cur = PARENT_INDICES[cur]
+            R_w = np.eye(3, dtype=np.float64)
+            for idx in reversed(chain):
+                q = self._solved_quats[idx].astype(np.float64)
+                n = float(np.linalg.norm(q))
+                if n > 1e-6:
+                    R_w = R_w @ Rotation.from_quat(q / n).as_matrix()
+            fwd = R_w[:, 2]
+            side = R_w[:, 0]
+        else:
+            l_sh = heads[BONE_INDEX["LeftUpperArm"]]
+            r_sh = heads[BONE_INDEX["RightUpperArm"]]
+            side = l_sh - r_sh
+            n_s = float(np.linalg.norm(side))
+            side = side / n_s if n_s > 1e-4 else np.array([1.0, 0.0, 0.0])
+            up_h = tails[hi] - heads[hi]
+            n_u = float(np.linalg.norm(up_h))
+            up_h = up_h / n_u if n_u > 1e-4 else np.array([0.0, 1.0, 0.0])
+            fwd = np.cross(side, up_h)
+            n_f = float(np.linalg.norm(fwd))
+            fwd = fwd / n_f if n_f > 1e-4 else np.array([0.0, 0.0, 1.0])
+
+        visor_l = h_mid + fwd * 0.092 + side * 0.045
+        visor_r = h_mid + fwd * 0.092 - side * 0.045
+        self._draw_capsule(visor_l, visor_r, 0.016, 0.016, (0.05, 0.90, 1.00, 1.0))
+
+        GL.glDisable(GL.GL_COLOR_MATERIAL)
+        GL.glDisable(GL.GL_LIGHT0)
+        GL.glDisable(GL.GL_LIGHTING)
+
     def _draw_solved_skeleton(self) -> None:
         heads = self._solved_heads
         tails = self._solved_tails
@@ -340,6 +480,17 @@ class Viewport3D(QOpenGLWidget):
             p.setPen(QColor("#9cb0c9"))
             p.setFont(QFont("Consolas", 9))
             p.drawText(14, 54, self._hud_sub)
+
+        # Top-right low-light / sensor warning pill
+        if self._warning_text:
+            p.setFont(QFont("Segoe UI", 9, QFont.Bold))
+            tw = p.fontMetrics().horizontalAdvance(self._warning_text) + 24
+            rx = max(190, self.width() - tw - 12)
+            p.setPen(QColor("#f59e0b"))
+            p.setBrush(QColor(68, 42, 10, 220))
+            p.drawRoundedRect(rx, 12, tw, 26, 6, 6)
+            p.setPen(QColor("#fde68a"))
+            p.drawText(rx + 12, 29, self._warning_text)
 
         # Bottom-left orbit controls hint
         p.setPen(QColor("#5e6d82"))

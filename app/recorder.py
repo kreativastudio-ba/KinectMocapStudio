@@ -16,7 +16,9 @@ import cv2
 import numpy as np
 from scipy.optimize import least_squares
 
+from app.audio_recorder import AudioRecorder, load_waveform_envelope
 from app.kinect_device import COLOR_H, COLOR_W, DEPTH_H, DEPTH_W, JOINT_COUNT, KinectFrame, select_primary_body
+from app.secondary_cam import SecondaryCameraRecorder
 
 
 # ---------------------------------------------------------------------------
@@ -243,6 +245,10 @@ class TakeRecorder:
         self._dropped_frames = 0
         self._start_wall = 0.0
         self._saved_thumb = False
+        self._audio_rec = AudioRecorder()
+        self._cam2_rec = SecondaryCameraRecorder()
+        self._has_audio = False
+        self._has_cam2 = False
 
     @property
     def is_recording(self) -> bool:
@@ -260,7 +266,13 @@ class TakeRecorder:
     def elapsed_sec(self) -> float:
         return (time.perf_counter() - self._start_wall) if self._recording else 0.0
 
-    def start(self, name: Optional[str] = None) -> Path:
+    def start(
+        self,
+        name: Optional[str] = None,
+        audio_device_index: Optional[int] = None,
+        enable_audio: bool = False,
+        secondary_cam_index: int = -1,
+    ) -> Path:
         if self._recording:
             raise RuntimeError("Recorder is already recording")
 
@@ -289,8 +301,15 @@ class TakeRecorder:
         self._frame_count = 0
         self._dropped_frames = 0
         self._saved_thumb = False
+        self._has_audio = False
+        self._has_cam2 = False
         self._start_wall = time.perf_counter()
         self._recording = True
+
+        if enable_audio:
+            self._has_audio = self._audio_rec.start(self._take_dir / "audio.wav", device_index=audio_device_index)
+        if secondary_cam_index >= 0:
+            self._has_cam2 = self._cam2_rec.start(self._take_dir, camera_index=secondary_cam_index)
 
         self._thread = threading.Thread(target=self._writer_loop, daemon=True)
         self._thread.start()
@@ -366,6 +385,8 @@ class TakeRecorder:
         if not self._recording:
             return None
         self._recording = False
+        wav_saved = self._audio_rec.stop() if self._has_audio else None
+        cam2_saved = self._cam2_rec.stop() if self._has_cam2 else None
         self._queue.put(None)
         if self._thread is not None:
             self._thread.join(timeout=30.0)
@@ -421,6 +442,8 @@ class TakeRecorder:
             "color_size": [COLOR_W, COLOR_H],
             "depth_size": [DEPTH_W, DEPTH_H],
             "has_calibration": self._calib is not None,
+            "has_audio": bool(wav_saved is not None and wav_saved.exists()),
+            "has_cam2": bool(cam2_saved is not None and cam2_saved.exists()),
             "solved": False,
             "trim_in": 0,
             "trim_out": max(0, int(self._frame_count) - 1),
@@ -508,6 +531,17 @@ class TakeReader:
         self.solved: Optional[Dict[str, np.ndarray]] = None
         self.reload_solved()
 
+        ap = self.take_dir / "audio.wav"
+        self.audio_path: Optional[Path] = ap if ap.exists() else None
+        self.waveform_envelope: Optional[np.ndarray] = load_waveform_envelope(self.audio_path, n_bins=400)
+
+        c2p = self.take_dir / "cam2.avi"
+        self._cam2_cap: Optional[cv2.VideoCapture] = cv2.VideoCapture(str(c2p)) if c2p.exists() else None
+        self._cam2_ts: Optional[np.ndarray] = None
+        if (self.take_dir / "cam2_timestamps.npy").exists():
+            self._cam2_ts = np.load(self.take_dir / "cam2_timestamps.npy")
+        self.has_cam2: bool = self._cam2_cap is not None and self._cam2_cap.isOpened()
+
     def reload_solved(self) -> bool:
         sp = self.take_dir / "solved.npz"
         if sp.exists():
@@ -577,10 +611,32 @@ class TakeReader:
             colors[inb] = bgr[:, ::-1]
         return xyz.astype(np.float32), colors
 
+    def read_cam2(self, main_frame_idx: int) -> Optional[np.ndarray]:
+        """Read the secondary camera frame closest in time to main_frame_idx."""
+        if not self.has_cam2 or self._cam2_cap is None:
+            return None
+        n2 = int(self._cam2_cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
+        if n2 <= 0:
+            return None
+        if self._cam2_ts is not None and len(self._cam2_ts) > 0 and "timestamps_us" in self.kinect_data:
+            ts_main = self.kinect_data["timestamps_us"]
+            t_rel = int(ts_main[min(main_frame_idx, len(ts_main) - 1)] - ts_main[0])
+            idx2 = int(np.argmin(np.abs(self._cam2_ts - t_rel)))
+        else:
+            frac = main_frame_idx / max(1, self.frame_count - 1)
+            idx2 = int(round(frac * (n2 - 1)))
+        idx2 = int(np.clip(idx2, 0, n2 - 1))
+        self._cam2_cap.set(cv2.CAP_PROP_POS_FRAMES, idx2)
+        ok, frame = self._cam2_cap.read()
+        return frame if ok else None
+
     def close(self) -> None:
         if self._cap is not None:
             self._cap.release()
             self._cap = None
+        if self._cam2_cap is not None:
+            self._cam2_cap.release()
+            self._cam2_cap = None
         if self._depth_fp is not None:
             self._depth_fp.close()
             self._depth_fp = None

@@ -115,6 +115,22 @@ def quats_to_continuous_euler_zxy(q_seq: np.ndarray) -> np.ndarray:
     return out
 
 
+def _map_trim_bounds(solved: Dict[str, np.ndarray], trim_in: int, trim_out: Optional[int]) -> Tuple[int, int]:
+    """Map raw timeline trim_in/trim_out indices to solved array indices (handles FPS resampling seamlessly)."""
+    n_total = len(solved["root_positions"])
+    if "source_frame_map" in solved:
+        fmap = np.asarray(solved["source_frame_map"], dtype=np.int32)
+        if len(fmap) > 0:
+            r0 = int(np.clip(trim_in, 0, len(fmap) - 1))
+            r1 = int(np.clip(len(fmap) - 1 if trim_out is None else trim_out, r0, len(fmap) - 1))
+            t0 = int(np.clip(fmap[r0], 0, max(0, n_total - 1)))
+            t1 = int(np.clip(fmap[r1], t0, max(0, n_total - 1)))
+            return t0, t1
+    t0 = int(np.clip(trim_in, 0, max(0, n_total - 1)))
+    t1 = int(np.clip(n_total - 1 if trim_out is None else trim_out, t0, max(0, n_total - 1)))
+    return t0, t1
+
+
 def export_bvh(
     solved: Dict[str, np.ndarray],
     out_path: Path,
@@ -137,9 +153,7 @@ def export_bvh(
     bone_offsets = np.asarray(solved["bone_offsets"], dtype=np.float64)  # (52, 3) meters
     bone_lengths = np.asarray(solved["bone_lengths"], dtype=np.float64)  # (52,) meters
 
-    n_total = len(root_pos)
-    t0 = int(np.clip(trim_in, 0, max(0, n_total - 1)))
-    t1 = int(np.clip(n_total - 1 if trim_out is None else trim_out, t0, max(0, n_total - 1)))
+    t0, t1 = _map_trim_bounds(solved, trim_in, trim_out)
     sl = slice(t0, t1 + 1)
 
     root_pos = root_pos[sl] * scale
@@ -214,6 +228,7 @@ def export_mocap_json(
     trim_out: Optional[int] = None,
     include_fingers: bool = True,
     include_face: bool = True,
+    audio_path: Optional[Path] = None,
 ) -> Path:
     """Export lossless Studio animation package (.mocap.json) for the Blender 5.3 / RAGE Add-on.
 
@@ -240,10 +255,9 @@ def export_mocap_json(
     )
     face_valid = np.asarray(solved.get("face_valid", np.zeros((len(root_pos_w),), dtype=bool)), dtype=bool)
 
-    n_total = len(root_pos_w)
-    t0 = int(np.clip(trim_in, 0, max(0, n_total - 1)))
-    t1 = int(np.clip(n_total - 1 if trim_out is None else trim_out, t0, max(0, n_total - 1)))
+    t0, t1 = _map_trim_bounds(solved, trim_in, trim_out)
     sl = slice(t0, t1 + 1)
+    audio_offset_sec = float(t0) / max(fps, 1.0)
 
     root_pos_w = root_pos_w[sl]
     local_quats_w = local_quats_w[sl]
@@ -312,11 +326,13 @@ def export_mocap_json(
 
     payload = {
         "format": "KinectMocapStudio",
-        "version": "1.0",
+        "version": "2.0",
         "take_name": take_name,
         "fps": round(fps, 3),
         "frame_count": int(n_frames),
         "coordinate_system": "blender_z_up",
+        "audio_wav": str(Path(audio_path).resolve()) if (audio_path is not None and Path(audio_path).exists()) else "",
+        "audio_offset_sec": round(audio_offset_sec, 4),
         "rest_hips_pos": [round(float(v), 6) for v in rest_hips_b],
         "bones": bones_meta,
         "root_positions": [[round(float(v), 6) for v in row] for row in root_pos_b],

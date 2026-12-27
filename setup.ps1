@@ -23,7 +23,7 @@ Write-Host "=== [3/4] Creating Python 3.12 environment & installing CUDA AI stac
 uv venv --python 3.12 "$Root\.venv"
 $Py = "$Root\.venv\Scripts\python.exe"
 
-uv pip install --python $Py PySide6 PyOpenGL PyOpenGL_accelerate numpy scipy opencv-python-headless Pillow mediapipe rtmlib timm einops yacs huggingface_hub colorlog termcolor omegaconf
+uv pip install --python $Py PySide6 PyOpenGL PyOpenGL_accelerate numpy scipy opencv-python-headless Pillow sounddevice mediapipe rtmlib timm einops yacs huggingface_hub colorlog termcolor omegaconf
 # Keep GPU-only ONNX Runtime (remove CPU package pulled by rtmlib)
 uv pip uninstall --python $Py onnxruntime
 uv pip install --python $Py --reinstall "onnxruntime-gpu[cuda,cudnn]"

@@ -7,18 +7,18 @@ A native Windows desktop motion capture studio that combines **Xbox One Kinect v
 ## Key Features
 
 * **Native C++ Kinect v2 Capture Bridge** (`native/kinect_bridge.cpp`) — Synchronized 1080p RGB, 512×424 16-bit Time-of-Flight Depth, `BodyIndex` actor silhouette mask, `FloorClipPlane`, and 25-joint interior skeleton directly from Kinect SDK 2.0 (`Kinect20.lib`), plus sub-millisecond C++ RGB-D point clouds.
-* **Record Raw at 30 FPS, Solve Offline on GPU** — Asynchronous take recorder (`rgb.avi` + lossless compressed 16-bit depth + sub-pixel un-mirrored calibration) with an audio countdown timer (`0 / 3 / 5 / 10 s`) so you can record solo.
-* **Hybrid v2 — GVHMR Temporal SMPL Transformer + Kinect v2 Metric Depth Lock**:
-  * Runs **GVHMR** (`ViTPose-H` → `HMR2.0a ViT-H` → 12-layer Rotary Temporal Transformer) across the entire clip at once for optical-studio-grade 3D SMPL body rotations, 3-segment spine curvature, clavicle coupling, and smooth occlusion recovery—no manual SMPL license file or Linux-only `pytorch3d` required.
-  * Grounds GVHMR directly to Kinect v2's **`FloorClipPlane`** (`Y = 0`), true **metric world root travel**, **3D ToF depth limb refinement** (fixing monocular depth foreshortening on forward-reaching limbs), and **hybrid neural + floor 2-bone analytical leg IK foot locking**.
+* **Record Raw at 30 FPS + Synchronized Audio + Optional 2nd Camera** — Asynchronous take recorder (`rgb.avi` + lossless compressed 16-bit depth + sub-pixel un-mirrored calibration + synchronized `audio.wav` from Kinect v2 4-Mic Array or studio mic + optional 2nd USB/phone side camera `cam2.avi`), live low-light FPS warning, and audio countdown timer (`0 / 3 / 5 / 10 s`).
+* **Hybrid v2 — GVHMR Temporal SMPL Transformer + Full-Body Kinect v2 Metric Depth Lock**:
+  * Runs **GVHMR** (`ViTPose-H` → `HMR2.0a ViT-H` → 12-layer Rotary Temporal Transformer) with **sliding-window chunking** for unlimited take lengths (>4,096 frames), optional **Trim-Only Solve**, **Batch Solve All Unsolved**, and **SLERP + CubicSpline Output FPS Resampling** (`Native` / `30 FPS RAGE` / `60 FPS Smooth`).
+  * Grounds GVHMR directly to Kinect v2's **`FloorClipPlane`** (`Y = 0`), true **metric world root travel**, **full-body 3D ToF depth refinement** (arms + legs + contact-aware root-height stabilization), and **hybrid neural + floor 2-bone analytical leg IK foot locking**.
   * Also includes the **`RTMW3D-x` + Kinect v2** backend and **Kinect Native** mode.
-* **Dedicated Full-Res 1080p Hand & Face AI**:
-  * Zooms directly into full 1920×1080 crops of both hands (`MediaPipe HandLandmarker`) for **30 articulated finger bones** (biomechanically clamped curls + MCP splay + thumb opposition) with smooth Kinect `HandState` fallback.
+* **Dedicated Full-Res 1080p 3D Hand & Face AI**:
+  * Zooms directly into full 1920×1080 crops of both hands (`MediaPipe HandLandmarker`) for **30 articulated finger bones** (biomechanically clamped curls, MCP splay, thumb CMC opposition, and natural wrist flexion/deviation) with smooth Kinect `HandState` fallback.
   * Extracts all **52 ARKit facial blendshapes** from zoomed 1080p face crops (`MediaPipe FaceLandmarker`).
-* **100% Native Desktop UI (PySide6 + OpenGL)** — Hardware-accelerated 3D OpenGL viewport with orbit/pan/zoom, live 3D RGB-D point cloud overlay, foot-contact ground rings, RGB/Depth/Face monitors, Take Library, and In/Out timeline trimming.
-* **Blender 5.3+ Add-on & RAGE / GTA 6 Retargeting** (`blender_addon/kinect_mocap_studio_blender.py`):
-  * Continuous gimbal-safe intrinsic `ZXY` **`.bvh`** export + lossless **`.mocap.json`** export + 1-click **Open in Blender 5.3**.
-  * Full **Blender 5.3 Layered/Slotted Action** support, rest-pose-compensated world-delta retargeting for **RAGE `SKEL_*` / GTA 6 / Custom / Mixamo / Rigify** rigs (including horizontal **`SKEL_ROOT`** root-motion splitting), and automatic 52 ARKit facial Shape Key drivers.
+* **100% Native Desktop UI (PySide6 + OpenGL)** — Hardware-accelerated 3D OpenGL viewport with **directional-lit 3D shaded mannequin mesh** (with forward head visor), orbit/pan/zoom, live 3D RGB-D point cloud overlay, foot-contact ground rings, timeline **audio waveform** & synced WAV playback, RGB/Depth/Face monitors, and Take Library.
+* **Blender 5.3+ Add-on & RAGE / GTA 6 Pipeline** (`blender_addon/kinect_mocap_studio_blender.py`):
+  * Continuous gimbal-safe intrinsic `ZXY` **`.bvh`** export + lossless **`.mocap.json`** export + automatic **`audio.wav`** Video Sequencer loading + 1-click **Open in Blender 5.3**.
+  * Full **Blender 5.3 Layered/Slotted Action** support, rest-pose-compensated world-delta retargeting for **RAGE `SKEL_*` / GTA 6 / Unreal Mannequin / Mixamo / Custom JSON** profiles, interactive **T/A-Pose & Facing Yaw Alignment** controls, error-bounded keyframe simplification, 1-click **30 FPS RAGE `.fbx` export**, and automatic 52 ARKit facial Shape Key drivers.
 
 ---
 
@@ -38,7 +38,7 @@ A native Windows desktop motion capture studio that combines **Xbox One Kinect v
 ## Quick Start
 
 ### Option 1: Windows Installer (`.exe`) — Recommended
-Download the latest **`KinectMocapStudio-Setup-v1.0.0-win64.exe`** (or portable `.zip`) from [**GitHub Releases**](https://github.com/kreativastudio-ba/KinectMocapStudio/releases/latest):
+Download the latest **`KinectMocapStudio-Setup-v2.0.0-win64.exe`** (or portable `.zip`) from [**GitHub Releases**](https://github.com/kreativastudio-ba/KinectMocapStudio/releases/latest):
 
 * Bundles the native **`KinectMocapStudio.exe`** launcher and **precompiled `kinect_bridge.dll`** — **no Visual Studio, CMake, Git, or system Python required**.
 * Automatically installs the isolated Python 3.12 + **RTX CUDA 13 (`cu130`)** AI runtime (`PyTorch` + `onnxruntime-gpu` + `MediaPipe` + `GVHMR`) and creates Desktop / Start Menu shortcuts + optional Blender 5.3+ add-on install.
@@ -57,7 +57,7 @@ Then double-click **`KinectMocapStudio.exe`** (or **`launch_studio.bat`**).
 To build the Windows `.exe` installer and portable `.zip` yourself (requires Inno Setup 6):
 
 ```powershell
-.\installer\build_release.ps1 -Version 1.0.0
+.\installer\build_release.ps1 -Version 2.0.0
 ```
 
 > AI model checkpoints (GVHMR, HMR2.0a, ViTPose-H, RTMW3D-x, MediaPipe Hand/Face) download automatically into `models/` on first solve.
