@@ -1,0 +1,79 @@
+# Kinect Mocap Studio
+
+A native Windows desktop motion capture studio that combines **Xbox One Kinect v2** Time-of-Flight depth hardware with modern **NVIDIA RTX CUDA AI** (**GVHMR** Temporal SMPL Transformer + **RTMW3D-x** + Full-Res 1080p 3D Hand & 52 ARKit Face AI) for cinematic 3D character animation, **Blender 5.3+**, and **Rockstar RAGE (GTA V / GTA 6)** retargeting pipelines.
+
+---
+
+## Key Features
+
+* **Native C++ Kinect v2 Capture Bridge** (`native/kinect_bridge.cpp`) — Synchronized 1080p RGB, 512×424 16-bit Time-of-Flight Depth, `BodyIndex` actor silhouette mask, `FloorClipPlane`, and 25-joint interior skeleton directly from Kinect SDK 2.0 (`Kinect20.lib`), plus sub-millisecond C++ RGB-D point clouds.
+* **Record Raw at 30 FPS, Solve Offline on GPU** — Asynchronous take recorder (`rgb.avi` + lossless compressed 16-bit depth + sub-pixel un-mirrored calibration) with an audio countdown timer (`0 / 3 / 5 / 10 s`) so you can record solo.
+* **Hybrid v2 — GVHMR Temporal SMPL Transformer + Kinect v2 Metric Depth Lock**:
+  * Runs **GVHMR** (`ViTPose-H` → `HMR2.0a ViT-H` → 12-layer Rotary Temporal Transformer) across the entire clip at once for optical-studio-grade 3D SMPL body rotations, 3-segment spine curvature, clavicle coupling, and smooth occlusion recovery—no manual SMPL license file or Linux-only `pytorch3d` required.
+  * Grounds GVHMR directly to Kinect v2's **`FloorClipPlane`** (`Y = 0`), true **metric world root travel**, **3D ToF depth limb refinement** (fixing monocular depth foreshortening on forward-reaching limbs), and **hybrid neural + floor 2-bone analytical leg IK foot locking**.
+  * Also includes the **`RTMW3D-x` + Kinect v2** backend and **Kinect Native** mode.
+* **Dedicated Full-Res 1080p Hand & Face AI**:
+  * Zooms directly into full 1920×1080 crops of both hands (`MediaPipe HandLandmarker`) for **30 articulated finger bones** (biomechanically clamped curls + MCP splay + thumb opposition) with smooth Kinect `HandState` fallback.
+  * Extracts all **52 ARKit facial blendshapes** from zoomed 1080p face crops (`MediaPipe FaceLandmarker`).
+* **100% Native Desktop UI (PySide6 + OpenGL)** — Hardware-accelerated 3D OpenGL viewport with orbit/pan/zoom, live 3D RGB-D point cloud overlay, foot-contact ground rings, RGB/Depth/Face monitors, Take Library, and In/Out timeline trimming.
+* **Blender 5.3+ Add-on & RAGE / GTA 6 Retargeting** (`blender_addon/kinect_mocap_studio_blender.py`):
+  * Continuous gimbal-safe intrinsic `ZXY` **`.bvh`** export + lossless **`.mocap.json`** export + 1-click **Open in Blender 5.3**.
+  * Full **Blender 5.3 Layered/Slotted Action** support, rest-pose-compensated world-delta retargeting for **RAGE `SKEL_*` / GTA 6 / Custom / Mixamo / Rigify** rigs (including horizontal **`SKEL_ROOT`** root-motion splitting), and automatic 52 ARKit facial Shape Key drivers.
+
+---
+
+## Requirements
+
+* **OS:** Windows 10 / 11 (x64)
+* **Sensor:** Xbox One Kinect v2 + Windows USB 3.0 Adapter (dedicated Intel/Renesas USB 3.0 port recommended)
+* **GPU:** NVIDIA RTX GPU (12 GB VRAM recommended, e.g. RTX 3060+)
+* **SDKs / Tools:**
+  * [Kinect for Windows SDK 2.0](https://www.microsoft.com/en-us/download/details.aspx?id=44561)
+  * Visual Studio 2022 (Desktop Development with C++) + CMake
+  * [uv](https://docs.astral.sh/uv/) and Git
+  * Blender 4.2+ / 5.3+ *(optional, for direct import & RAGE retargeting)*
+
+---
+
+## Quick Start
+
+```powershell
+git clone https://github.com/kreativastudio-ba/KinectMocapStudio.git
+cd KinectMocapStudio
+.\setup.ps1
+```
+
+Then double-click **`launch_studio.bat`** (or run `.venv\Scripts\python.exe -m app.main`).
+
+> AI model checkpoints (GVHMR, HMR2.0a, ViTPose-H, RTMW3D-x, MediaPipe Hand/Face) download automatically into `models/` on first solve.
+
+---
+
+## Studio Shortcuts
+
+| Shortcut | Action |
+| :--- | :--- |
+| `F9` | Start / Stop recording (with audio countdown) |
+| `Space` | Play / Pause in Review mode (or Record in Live mode) |
+| `←` / `→` | Step frame backward / forward |
+| `I` / `O` | Set Trim In / Trim Out markers |
+| `LMB / RMB / Wheel` | Orbit / Pan / Zoom 3D OpenGL Viewport |
+
+---
+
+## Verification
+
+* Run full suite (Kinect DLL, calibration, solver math, BVH/JSON export, headless Blender 5.3 RAGE retargeting, Qt OpenGL smoke test):
+  ```powershell
+  .venv\Scripts\python.exe tests\test_end_to_end.py
+  ```
+* Run independent intrinsic `R = Rz * Rx * Ry` BVH forward-kinematics checker on any exported `.bvh`:
+  ```powershell
+  .venv\Scripts\python.exe tests\verify_bvh_fk.py path\to\take.bvh
+  ```
+
+---
+
+## Acknowledgements
+
+Built on top of open research and tools from [zju3dv/GVHMR](https://github.com/zju3dv/GVHMR), [OpenMMLab / rtmlib](https://github.com/Tau-J/rtmlib), [Google MediaPipe](https://developers.google.com/mediapipe), and Microsoft Kinect for Windows SDK 2.0.

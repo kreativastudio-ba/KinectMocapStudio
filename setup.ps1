@@ -1,0 +1,35 @@
+﻿# KinectMocapStudio — Windows x64 Automated Setup Script
+# Prerequisites:
+#   - Windows 10/11 x64 + NVIDIA RTX GPU (CUDA 12/13 driver)
+#   - Kinect for Windows SDK 2.0 (C:\Program Files\Microsoft SDKs\Kinect\v2.0_1409)
+#   - Visual Studio 2022 (Desktop Development with C++) + CMake
+#   - uv (https://docs.astral.sh/uv/) and Git
+
+$ErrorActionPreference = "Stop"
+$Root = Split-Path -Parent $MyInvocation.MyCommand.Path
+Set-Location $Root
+
+Write-Host "=== [1/4] Cloning GVHMR upstream into third_party/GVHMR ===" -ForegroundColor Cyan
+New-Item -ItemType Directory -Force -Path "$Root\third_party", "$Root\models", "$Root\takes" | Out-Null
+if (!(Test-Path "$Root\third_party\GVHMR\.git")) {
+    git clone --depth 1 https://github.com/zju3dv/GVHMR.git "$Root\third_party\GVHMR"
+}
+
+Write-Host "=== [2/4] Compiling native Kinect v2 C++ bridge (kinect_bridge.dll) ===" -ForegroundColor Cyan
+cmake -S "$Root\native" -B "$Root\native\build" -G "Visual Studio 17 2022" -A x64
+cmake --build "$Root\native\build" --config Release
+
+Write-Host "=== [3/4] Creating Python 3.12 environment & installing CUDA AI stack ===" -ForegroundColor Cyan
+uv venv --python 3.12 "$Root\.venv"
+$Py = "$Root\.venv\Scripts\python.exe"
+
+uv pip install --python $Py PySide6 PyOpenGL PyOpenGL_accelerate numpy scipy opencv-python-headless Pillow mediapipe rtmlib timm einops yacs huggingface_hub colorlog termcolor omegaconf
+# Keep GPU-only ONNX Runtime (remove CPU package pulled by rtmlib)
+uv pip uninstall --python $Py onnxruntime
+uv pip install --python $Py --reinstall "onnxruntime-gpu[cuda,cudnn]"
+# PyTorch CUDA for GVHMR (ViTPose-H + HMR2.0a + RoPE Temporal Transformer)
+uv pip install --python $Py torch torchvision --index-url https://download.pytorch.org/whl/cu126
+
+Write-Host "=== [4/4] Setup complete! ===" -ForegroundColor Green
+Write-Host "Run .\launch_studio.bat to start Kinect Mocap Studio." -ForegroundColor Yellow
+Write-Host "Note: GVHMR / RTMW3D / MediaPipe weights download automatically on first GPU solve."

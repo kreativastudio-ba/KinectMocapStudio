@@ -1,0 +1,39 @@
+# Python environments & caches
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+*.egg-info/
+
+# Native C++ build artifacts (compiled locally by setup.ps1 / CMake)
+native/build/
+native/bin/
+
+# Downloaded AI model checkpoints (~5.5 GB; auto-downloaded on first run)
+models/
+
+# Cloned third-party upstream repositories (cloned by setup.ps1)
+third_party/
+
+# Recorded motion capture takes (personal videos, depth streams, solved caches)
+takes/
+*.avi
+*.mp4
+*.mkv
+*.bvh
+*.mocap.json
+*.npz
+*.npy
+*.ckpt
+*.pth
+*.onnx
+*.task
+
+# OS / IDE clutter
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.log
