@@ -379,3 +379,64 @@ mod.import_mocap_json(r"{mocap_json_path}")
     boot_script.write_text(boot_code.strip() + "\n", encoding="utf-8")
     subprocess.Popen([str(blender_exe), "--python", str(boot_script)])
     return True, f"Launched {blender_exe.parent.name} with {mocap_json_path.name}"
+
+
+def export_via_blender_headless(
+    mocap_json_path: Path,
+    out_path: Path,
+    addon_path: Path,
+    fmt: str = "fbx",
+) -> Tuple[bool, str]:
+    """Export a clean 52-bone animated .FBX or .GLB (glTF 2.0) directly via headless Blender 5.3."""
+    blender_exe = find_blender_executable()
+    if blender_exe is None:
+        return False, "Blender executable not found in C:\\Program Files\\Blender Foundation\\"
+
+    mocap_json_path = Path(mocap_json_path).resolve()
+    out_path = Path(out_path).resolve()
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    addon_path = Path(addon_path).resolve()
+    fmt_l = fmt.lower().strip(".")
+
+    script_p = mocap_json_path.parent / f"_headless_export_{fmt_l}.py"
+    if fmt_l == "glb":
+        exp_call = (
+            f'bpy.ops.export_scene.gltf(filepath=r"{out_path}", export_format="GLB", '
+            f'use_selection=True, export_animations=True)'
+        )
+    else:
+        exp_call = f'mod.export_rage_ready_fbx(bpy.context, arm, r"{out_path}", lock_30fps=False)'
+
+    code = f"""
+import sys, importlib.util, bpy
+spec = importlib.util.spec_from_file_location("kinect_mocap_studio_blender", r"{addon_path}")
+mod = importlib.util.module_from_spec(spec)
+sys.modules["kinect_mocap_studio_blender"] = mod
+spec.loader.exec_module(mod)
+try:
+    mod.register()
+except Exception:
+    pass
+arm = mod.import_mocap_json(r"{mocap_json_path}")
+bpy.ops.object.select_all(action="DESELECT")
+arm.select_set(True)
+bpy.context.view_layer.objects.active = arm
+{exp_call}
+print("HEADLESS_EXPORT_OK:", r"{out_path}")
+"""
+    script_p.write_text(code.strip() + "\n", encoding="utf-8")
+    try:
+        res = subprocess.run(
+            [str(blender_exe), "--background", "--factory-startup", "--python", str(script_p)],
+            capture_output=True,
+            text=True,
+            timeout=120,
+        )
+        if res.returncode == 0 and out_path.exists() and out_path.stat().st_size > 1000:
+            return True, f"Exported {out_path.name} ({out_path.stat().st_size // 1024} KB)"
+        err = (res.stderr or res.stdout or "Unknown Blender export error").strip()[-400:]
+        return False, f"Blender {fmt_l.upper()} export failed: {err}"
+    except Exception as exc:
+        return False, f"Blender {fmt_l.upper()} export error: {exc}"
+    finally:
+        script_p.unlink(missing_ok=True)

@@ -1,4 +1,13 @@
-"""Main Native Desktop Window for Kinect v2 + GPU AI Mocap Studio."""
+"""Main Native Desktop Window for Kinect Mocap Studio v3.0 (Clutter-Free Pro UI).
+
+Layout Architecture:
+  - Top Header Bar: 3-Mode Pill Switcher (Capture | Review & Polish | Export), Camera Presets,
+    single Layers dropdown menu, Monitors toggle, Live Link button, and compact Sensor/GPU badges.
+  - Left Rail: Searchable Take Library + compact Batch Solve / Demo / Delete actions.
+  - Center Hero Stage: Large 3D OpenGL Viewport + toggleable bottom RGB/Depth/Face monitor strip + Timeline.
+  - Right Contextual Inspector: Scrollable clean mode-specific cards with CollapsibleDrawers
+    so advanced tuning never clutters the primary workflow.
+"""
 
 from __future__ import annotations
 
@@ -10,6 +19,7 @@ from typing import Dict, List, Optional
 
 import cv2
 import numpy as np
+from scipy.spatial.transform import Rotation
 
 from PySide6.QtCore import Qt, QThread, QTimer, Signal
 from PySide6.QtGui import QAction, QIcon, QKeySequence, QPixmap, QShortcut
@@ -20,21 +30,23 @@ from PySide6.QtWidgets import (
     QFileDialog,
     QFormLayout,
     QFrame,
-    QGroupBox,
+    QGridLayout,
     QHBoxLayout,
     QLabel,
     QLineEdit,
     QListWidget,
     QListWidgetItem,
     QMainWindow,
+    QMenu,
     QMessageBox,
     QProgressBar,
     QPushButton,
+    QScrollArea,
     QSlider,
     QSpinBox,
     QSplitter,
+    QStackedWidget,
     QStatusBar,
-    QTabWidget,
     QToolBar,
     QVBoxLayout,
     QWidget,
@@ -45,14 +57,24 @@ from app.audio_recorder import AudioPlayer, list_audio_input_devices
 from app.exporter import (
     export_bvh,
     export_mocap_json,
+    export_via_blender_headless,
     find_blender_executable,
     launch_in_blender,
 )
 from app.kinect_device import COLOR_H, COLOR_W, KinectDevice, KinectFrame, select_primary_body
-from app.recorder import TakeReader, TakeRecorder, TakeSummary, list_takes
+from app.live_link import DEFAULT_LIVE_LINK_PORT, LiveLinkStreamer
+from app.motion_tools import (
+    analyze_take_health,
+    fill_audio_lipsync_gaps,
+    make_seamless_loop,
+    mirror_solved_take,
+    polish_floor_and_feet,
+    recenter_root_and_facing,
+)
+from app.preview_render import render_preview_mp4
+from app.recorder import TakeReader, TakeRecorder, list_takes
 from app.secondary_cam import list_secondary_cameras
-from app.skeleton_def import ARKIT_BLENDSHAPES, BONE_INDEX, STUDIO_BONES, WB
-from app.updater import APP_VERSION, RELEASES_WEB_URL, check_for_updates
+from app.skeleton_def import ARKIT_BLENDSHAPES, PARENT_INDICES, STUDIO_BONES
 from app.solver import (
     AI_BACKEND_GVHMR,
     AI_BACKEND_KINECT,
@@ -66,12 +88,12 @@ from app.solver import (
     reconstruct_fk,
     solve_take,
     _solve_frame_52_world_rotations,
-    _calibrate_actor_skeleton,
 )
 from app.ui.camera_views import VideoMonitorWidget
 from app.ui.face_monitor import FaceBlendshapeMonitor
 from app.ui.timeline import TimelineWidget
 from app.ui.viewport3d import Viewport3D
+from app.updater import APP_VERSION, RELEASES_WEB_URL, check_for_updates
 
 
 def _beep(freq: int, dur_ms: int) -> None:
@@ -83,10 +105,55 @@ def _beep(freq: int, dur_ms: int) -> None:
 
 
 # ---------------------------------------------------------------------------
-# Background Kinect Capture Thread
+# Clean Collapsible Accordion Drawer (Keeps Advanced Controls Out of Sight!)
+# ---------------------------------------------------------------------------
+class CollapsibleDrawer(QWidget):
+    def __init__(self, title: str, expanded: bool = False, parent=None):
+        super().__init__(parent)
+        self._title = title
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(4)
+
+        self.toggle_btn = QPushButton()
+        self.toggle_btn.setObjectName("drawerBtn")
+        self.toggle_btn.setCheckable(True)
+        self.toggle_btn.setChecked(expanded)
+        self.toggle_btn.toggled.connect(self._on_toggled)
+        lay.addWidget(self.toggle_btn)
+
+        self.body = QFrame()
+        self.body.setObjectName("card")
+        self.body_layout = QVBoxLayout(self.body)
+        self.body_layout.setContentsMargins(10, 10, 10, 10)
+        self.body_layout.setSpacing(8)
+        lay.addWidget(self.body)
+        self._on_toggled(expanded)
+
+    def _on_toggled(self, checked: bool) -> None:
+        arrow = "▾" if checked else "▸"
+        self.toggle_btn.setText(f"{arrow}  {self._title}")
+        self.body.setVisible(checked)
+
+
+def _make_card(title: str = "") -> tuple[QFrame, QVBoxLayout]:
+    card = QFrame()
+    card.setObjectName("card")
+    lay = QVBoxLayout(card)
+    lay.setContentsMargins(12, 10, 12, 12)
+    lay.setSpacing(8)
+    if title:
+        lbl = QLabel(title.upper())
+        lbl.setObjectName("sectionTitle")
+        lay.addWidget(lbl)
+    return card, lay
+
+
+# ---------------------------------------------------------------------------
+# Background Worker Threads
 # ---------------------------------------------------------------------------
 class CaptureThread(QThread):
-    frame_ready = Signal(object, object, object, object)  # frame, pc_xyz, pc_rgb, depth_table
+    frame_ready = Signal(object, object, object, object)
     sensor_status = Signal(bool, str)
 
     def __init__(self, device: KinectDevice, recorder: TakeRecorder):
@@ -149,8 +216,7 @@ class CaptureThread(QThread):
             if self.recorder.is_recording:
                 self.recorder.push_frame(frame, depth_table=dt)
 
-            pc_xyz = None
-            pc_rgb = None
+            pc_xyz, pc_rgb = None, None
             if self.want_point_cloud and not self._paused:
                 primary = select_primary_body(frame.bodies)
                 slot = primary.body_slot if primary is not None else -1
@@ -162,9 +228,6 @@ class CaptureThread(QThread):
             self.frame_ready.emit(frame, pc_xyz, pc_rgb, dt)
 
 
-# ---------------------------------------------------------------------------
-# Background Offline GPU Solver Thread
-# ---------------------------------------------------------------------------
 class SolveThread(QThread):
     progress = Signal(int, int, str)
     finished_ok = Signal(str)
@@ -192,6 +255,10 @@ class SolveThread(QThread):
             if res is None:
                 self.failed.emit("Solve cancelled.")
             else:
+                # Fresh solve clears stale polish backup so Restore matches this solve
+                bak = self.take_dir / "solved_orig.npz"
+                if bak.exists():
+                    bak.unlink(missing_ok=True)
                 self.finished_ok.emit(str(self.take_dir))
         except Exception as exc:
             import traceback
@@ -200,11 +267,9 @@ class SolveThread(QThread):
 
 
 class BatchSolveThread(QThread):
-    """Sequentially solves a queue of unsolved takes on the RTX GPU."""
-
     progress = Signal(int, int, str)
     take_done = Signal(str)
-    finished_all = Signal(int, int)  # (solved_count, total_count)
+    finished_all = Signal(int, int)
     failed = Signal(str)
 
     def __init__(self, take_dirs: List[Path], ai_engine: WholeBodyAIEngine, settings: SolverSettings):
@@ -243,11 +308,24 @@ class BatchSolveThread(QThread):
             self.failed.emit(f"Batch solve failed: {exc}")
 
 
-# ---------------------------------------------------------------------------
-# Async Live AI Preview Worker (never stalls 30 FPS Kinect capture!)
-# ---------------------------------------------------------------------------
+class BackgroundExportThread(QThread):
+    progress = Signal(int, int, str)
+    finished_msg = Signal(bool, str)
+
+    def __init__(self, fn):
+        super().__init__()
+        self._fn = fn
+
+    def run(self) -> None:
+        try:
+            ok, msg = self._fn(lambda c, t, m: self.progress.emit(c, t, m))
+            self.finished_msg.emit(ok, msg)
+        except Exception as exc:
+            self.finished_msg.emit(False, f"Export failed: {exc}")
+
+
 class LiveAIWorker(QThread):
-    result_ready = Signal(object, object)  # FrameAIResult, KinectFrame
+    result_ready = Signal(object, object)
 
     def __init__(self, ai_engine: WholeBodyAIEngine):
         super().__init__()
@@ -288,9 +366,7 @@ class LiveAIWorker(QThread):
                 self.ai_engine.initialize(enable_face=True)
 
             primary = select_primary_body(frame.bodies)
-            hint_2d = None
-            kbbox = None
-            # Un-mirror Kinect v2 RGB so RTMW3D-x & MediaPipe see true left/right chirality!
+            hint_2d, kbbox = None, None
             bgr_std = cv2.flip(frame.color_bgr, 1)
             if primary is not None:
                 if primary.joints_state[0] > 0:
@@ -324,7 +400,7 @@ class LiveAIWorker(QThread):
 
 
 # ---------------------------------------------------------------------------
-# Main Native Studio Window
+# Main Native Studio Window (v3.0 Clutter-Free Workspace)
 # ---------------------------------------------------------------------------
 class MocapStudioWindow(QMainWindow):
     def __init__(self, project_root: Path):
@@ -335,7 +411,7 @@ class MocapStudioWindow(QMainWindow):
         self.addon_path = self.project_root / "blender_addon" / "kinect_mocap_studio_blender.py"
         self.takes_root.mkdir(parents=True, exist_ok=True)
 
-        self.setWindowTitle(f"Kinect Mocap Studio v{APP_VERSION} — Hybrid Kinect v2 + RTX CUDA 13")
+        self.setWindowTitle(f"Kinect Mocap Studio v{APP_VERSION}")
         self.resize(1540, 940)
 
         # Core backends
@@ -344,11 +420,13 @@ class MocapStudioWindow(QMainWindow):
         self.recorder = TakeRecorder(self.takes_root)
         self.ai_engine = WholeBodyAIEngine(self.models_dir, prefer_cuda=True)
         self.audio_player = AudioPlayer()
+        self.live_link = LiveLinkStreamer()
 
-        # App state
-        self._mode = "live"  # "live" | "review"
+        # State
+        self._mode = "live"  # "live" | "review" | "export"
         self._active_reader: Optional[TakeReader] = None
         self._current_take_path: Optional[Path] = None
+        self._all_takes = []
         self._playback_frame = 0
         self._playback_speed = 1.0
         self._playing = False
@@ -357,13 +435,12 @@ class MocapStudioWindow(QMainWindow):
         self._live_filter = OneEuroFilter(freq=30.0, min_cutoff=2.0, beta=0.12)
         self._last_live_ai = None
         self._solve_thread: Optional[QThread] = None
+        self._export_thread: Optional[BackgroundExportThread] = None
 
-        # Countdown timer state
         self._countdown_remaining = 0
         self._countdown_timer = QTimer(self)
         self._countdown_timer.timeout.connect(self._on_countdown_tick)
 
-        # Playback timer
         self._play_timer = QTimer(self)
         self._play_timer.timeout.connect(self._on_playback_step)
 
@@ -371,7 +448,6 @@ class MocapStudioWindow(QMainWindow):
         self._setup_shortcuts()
         self.refresh_takes()
 
-        # Start Kinect capture thread + Live AI worker
         self.capture_thread = CaptureThread(self.kinect, self.recorder)
         self.capture_thread.frame_ready.connect(self._on_live_frame)
         self.capture_thread.sensor_status.connect(self._on_sensor_status)
@@ -382,13 +458,13 @@ class MocapStudioWindow(QMainWindow):
         self.live_ai_worker.start()
 
     # -----------------------------------------------------------------------
-    # UI Construction
+    # UI Construction (Clean 3-Mode Stage + Collapsible Inspector Drawers)
     # -----------------------------------------------------------------------
     def _build_ui(self) -> None:
         # Menu bar
         mb = self.menuBar()
         m_file = mb.addMenu("&File")
-        act_demo = QAction("Generate Synthetic Demo Take (Test Export / Blender)", self)
+        act_demo = QAction("Generate Synthetic Demo Take", self)
         act_demo.triggered.connect(self._create_demo_take)
         m_file.addAction(act_demo)
         act_open_dir = QAction("Open Takes Folder", self)
@@ -400,7 +476,7 @@ class MocapStudioWindow(QMainWindow):
         m_file.addAction(act_quit)
 
         m_blender = mb.addMenu("&Blender 5.3")
-        act_install = QAction("Install Kinect Mocap Studio Add-on into Blender 5.3", self)
+        act_install = QAction("Install / Update Blender 5.3 Add-on (v3.0)", self)
         act_install.triggered.connect(self._install_blender_addon)
         m_blender.addAction(act_install)
 
@@ -409,63 +485,78 @@ class MocapStudioWindow(QMainWindow):
         act_upd.triggered.connect(self._check_updates_dialog)
         m_help.addAction(act_upd)
 
-        # Top Studio Toolbar
+        # --- CLEAN TOP HEADER BAR ---
         tb = QToolBar("Studio Bar")
         tb.setMovable(False)
         self.addToolBar(tb)
 
-        self.btn_mode_live = QPushButton("● Live Capture")
-        self.btn_mode_live.setCheckable(True)
+        # Segmented 3-Mode Pill Switcher
+        mode_frame = QFrame()
+        mode_frame.setObjectName("modeBar")
+        ml = QHBoxLayout(mode_frame)
+        ml.setContentsMargins(3, 3, 3, 3)
+        ml.setSpacing(2)
+
+        self.btn_mode_live = QPushButton("● Capture")
+        self.btn_mode_review = QPushButton("▶ Review & Polish")
+        self.btn_mode_export = QPushButton("🚀 Export")
+        for b in (self.btn_mode_live, self.btn_mode_review, self.btn_mode_export):
+            b.setObjectName("modePill")
+            b.setCheckable(True)
+            ml.addWidget(b)
         self.btn_mode_live.setChecked(True)
         self.btn_mode_live.clicked.connect(lambda: self.set_mode("live"))
-
-        self.btn_mode_review = QPushButton("▶ Review & Solve")
-        self.btn_mode_review.setCheckable(True)
         self.btn_mode_review.clicked.connect(lambda: self.set_mode("review"))
+        self.btn_mode_export.clicked.connect(lambda: self.set_mode("export"))
+        tb.addWidget(mode_frame)
 
-        tb.addWidget(self.btn_mode_live)
-        tb.addWidget(self.btn_mode_review)
         tb.addSeparator()
 
-        # Camera view presets
+        # Compact Camera Presets
         for label, key in [("3/4", "3/4"), ("Front", "front"), ("Side", "side"), ("Top", "top")]:
             b = QPushButton(label)
-            b.setFixedWidth(50)
+            b.setFixedWidth(48)
             b.clicked.connect(lambda _=False, k=key: self.viewport.set_view_preset(k))
             tb.addWidget(b)
-        tb.addSeparator()
 
-        # Quick display toggles
-        self.chk_pc = QCheckBox("3D Point Cloud")
-        self.chk_pc.setChecked(True)
-        self.chk_pc.toggled.connect(self._on_display_toggles)
-        tb.addWidget(self.chk_pc)
+        # Single clean Layers dropdown (replaces 6 noisy toolbar checkboxes!)
+        self.btn_layers = QPushButton("Layers ▾")
+        layers_menu = QMenu(self)
+        self.act_mannequin = QAction("3D Shaded Mannequin", self, checkable=True, checked=True)
+        self.act_show_solved = QAction("AI Solved Skeleton", self, checkable=True, checked=True)
+        self.act_show_kinect = QAction("Kinect Raw Skeleton", self, checkable=True, checked=True)
+        self.act_pc = QAction("3D RGB-D Point Cloud", self, checkable=True, checked=True)
+        self.act_pc_fg = QAction("Point Cloud: Actor Mask Only", self, checkable=True, checked=True)
+        self.act_grid = QAction("Floor Grid & Sensor Frustum", self, checkable=True, checked=True)
+        for act in (self.act_mannequin, self.act_show_solved, self.act_show_kinect, self.act_pc, self.act_pc_fg, self.act_grid):
+            act.toggled.connect(self._on_display_toggles)
+            layers_menu.addAction(act)
+        self.btn_layers.setMenu(layers_menu)
+        tb.addWidget(self.btn_layers)
 
-        self.chk_pc_fg = QCheckBox("Actor Mask")
-        self.chk_pc_fg.setChecked(True)
-        self.chk_pc_fg.toggled.connect(self._on_display_toggles)
-        tb.addWidget(self.chk_pc_fg)
-
-        self.chk_show_kinect = QCheckBox("Kinect Raw")
-        self.chk_show_kinect.setChecked(True)
-        self.chk_show_kinect.toggled.connect(self._on_display_toggles)
-        tb.addWidget(self.chk_show_kinect)
-
-        self.chk_show_solved = QCheckBox("AI Solved Rig")
-        self.chk_show_solved.setChecked(True)
-        self.chk_show_solved.toggled.connect(self._on_display_toggles)
-        tb.addWidget(self.chk_show_solved)
-
-        self.chk_mannequin = QCheckBox("3D Mannequin")
-        self.chk_mannequin.setChecked(True)
-        self.chk_mannequin.toggled.connect(self._on_display_toggles)
-        tb.addWidget(self.chk_mannequin)
+        # 1-Click Monitor Strip Toggle (lets user go full-screen 3D viewport cleanly!)
+        self.btn_monitors = QPushButton("Monitors")
+        self.btn_monitors.setCheckable(True)
+        self.btn_monitors.setChecked(True)
+        self.btn_monitors.setToolTip("Show / hide the RGB, Depth & Face monitor strip for maximum 3D viewport space")
+        self.btn_monitors.toggled.connect(self._toggle_monitors)
+        tb.addWidget(self.btn_monitors)
 
         spacer = QWidget()
         spacer.setSizePolicy(spacer.sizePolicy().horizontalPolicy().Expanding, spacer.sizePolicy().verticalPolicy().Preferred)
         tb.addWidget(spacer)
 
-        self.btn_reconnect = QPushButton("↻ Reconnect Kinect")
+        # Header Live Link Quick Toggle
+        self.btn_live_link = QPushButton("◉ Live Link")
+        self.btn_live_link.setObjectName("liveLinkBtn")
+        self.btn_live_link.setCheckable(True)
+        self.btn_live_link.setToolTip(f"Stream live 30 FPS skeleton + 52 ARKit face weights to Blender 5.3 over UDP :{DEFAULT_LIVE_LINK_PORT}")
+        self.btn_live_link.toggled.connect(self._on_live_link_toggled)
+        tb.addWidget(self.btn_live_link)
+
+        self.btn_reconnect = QPushButton("↻")
+        self.btn_reconnect.setFixedWidth(32)
+        self.btn_reconnect.setToolTip("Reconnect Kinect v2 sensor")
         self.btn_reconnect.clicked.connect(self._reconnect_kinect)
         tb.addWidget(self.btn_reconnect)
 
@@ -473,33 +564,33 @@ class MocapStudioWindow(QMainWindow):
         self.lbl_sensor_badge.setObjectName("badgeAmber")
         tb.addWidget(self.lbl_sensor_badge)
 
-        gpu_txt = "GPU: RTX CUDA" if self.gpu_device == "cuda" else "GPU: CPU Fallback"
+        gpu_txt = "RTX CUDA 13" if self.gpu_device == "cuda" else "CPU Mode"
         self.lbl_gpu_badge = QLabel(gpu_txt)
         self.lbl_gpu_badge.setObjectName("badgeCyan" if self.gpu_device == "cuda" else "badgeAmber")
         tb.addWidget(self.lbl_gpu_badge)
 
-        # Central Layout
+        # --- CENTRAL 3-ZONE WORKSPACE ---
         central = QWidget()
         self.setCentralWidget(central)
         root_lay = QVBoxLayout(central)
-        root_lay.setContentsMargins(6, 6, 6, 4)
+        root_lay.setContentsMargins(8, 8, 8, 4)
         root_lay.setSpacing(6)
 
         main_split = QSplitter(Qt.Horizontal)
         root_lay.addWidget(main_split, 1)
 
-        # --- LEFT PANEL: Take Library ---
+        # LEFT RAIL: Clean Searchable Take Library
         left_frame = QFrame()
         left_frame.setObjectName("panel")
-        left_frame.setMinimumWidth(230)
-        left_frame.setMaximumWidth(310)
+        left_frame.setMinimumWidth(210)
+        left_frame.setMaximumWidth(290)
         left_lay = QVBoxLayout(left_frame)
-        left_lay.setContentsMargins(8, 8, 8, 8)
+        left_lay.setContentsMargins(10, 10, 10, 10)
         left_lay.setSpacing(6)
 
         hdr_l = QHBoxLayout()
-        lbl_takes = QLabel("TAKE LIBRARY")
-        lbl_takes.setStyleSheet("font-weight: 700; color: #7cc4ff; letter-spacing: 0.8px;")
+        lbl_takes = QLabel("TAKES")
+        lbl_takes.setObjectName("sectionTitle")
         btn_ref = QPushButton("↻")
         btn_ref.setFixedWidth(28)
         btn_ref.clicked.connect(self.refresh_takes)
@@ -508,55 +599,66 @@ class MocapStudioWindow(QMainWindow):
         hdr_l.addWidget(btn_ref)
         left_lay.addLayout(hdr_l)
 
+        self.edit_take_filter = QLineEdit()
+        self.edit_take_filter.setPlaceholderText("Filter takes...")
+        self.edit_take_filter.setClearButtonEnabled(True)
+        self.edit_take_filter.textChanged.connect(self._apply_take_filter)
+        left_lay.addWidget(self.edit_take_filter)
+
         self.take_list = QListWidget()
         self.take_list.currentItemChanged.connect(self._on_take_selected)
         left_lay.addWidget(self.take_list, 1)
 
         take_btns = QHBoxLayout()
-        self.btn_del_take = QPushButton("Delete")
-        self.btn_del_take.clicked.connect(self._delete_selected_take)
-        self.btn_demo_take = QPushButton("+ Demo Take")
+        take_btns.setSpacing(5)
+        self.btn_demo_take = QPushButton("+ Demo")
         self.btn_demo_take.clicked.connect(self._create_demo_take)
+        self.btn_solve_all = QPushButton("⚡ Solve All")
+        self.btn_solve_all.setToolTip("Batch-solve all unsolved RAW takes on GPU")
+        self.btn_solve_all.clicked.connect(self._start_batch_solve)
+        self.btn_del_take = QPushButton("🗑")
+        self.btn_del_take.setFixedWidth(34)
+        self.btn_del_take.setToolTip("Delete selected take")
+        self.btn_del_take.clicked.connect(self._delete_selected_take)
         take_btns.addWidget(self.btn_demo_take)
+        take_btns.addWidget(self.btn_solve_all)
         take_btns.addWidget(self.btn_del_take)
         left_lay.addLayout(take_btns)
-
-        self.btn_solve_all = QPushButton("⚡ Solve All Unsolved Takes")
-        self.btn_solve_all.setToolTip("Batch-solve every RAW take in the library sequentially on RTX GPU")
-        self.btn_solve_all.clicked.connect(self._start_batch_solve)
-        left_lay.addWidget(self.btn_solve_all)
         main_split.addWidget(left_frame)
 
-        # --- CENTER WORKSPACE: 3D OpenGL Viewport + RGB/Depth/Face Monitors ---
-        center_split = QSplitter(Qt.Vertical)
+        # CENTER HERO STAGE: Large 3D Viewport + Collapsible Monitor Strip
+        self.center_split = QSplitter(Qt.Vertical)
         self.viewport = Viewport3D()
-        center_split.addWidget(self.viewport)
+        self.center_split.addWidget(self.viewport)
 
-        mon_split = QSplitter(Qt.Horizontal)
-        self.rgb_monitor = VideoMonitorWidget("RGB 1080p + WholeBody 133 / Kinect Overlay")
-        self.depth_monitor = VideoMonitorWidget("ToF Depth + Actor Silhouette Mask")
+        self.mon_split = QSplitter(Qt.Horizontal)
+        self.rgb_monitor = VideoMonitorWidget("RGB 1080p + Pose Overlay")
+        self.depth_monitor = VideoMonitorWidget("ToF Depth + Actor Mask")
         self.face_monitor = FaceBlendshapeMonitor()
-        mon_split.addWidget(self.rgb_monitor)
-        mon_split.addWidget(self.depth_monitor)
-        mon_split.addWidget(self.face_monitor)
-        mon_split.setSizes([420, 260, 260])
+        self.mon_split.addWidget(self.rgb_monitor)
+        self.mon_split.addWidget(self.depth_monitor)
+        self.mon_split.addWidget(self.face_monitor)
+        self.mon_split.setSizes([440, 260, 260])
 
-        center_split.addWidget(mon_split)
-        center_split.setSizes([520, 250])
-        main_split.addWidget(center_split)
+        self.center_split.addWidget(self.mon_split)
+        self.center_split.setSizes([580, 220])
+        main_split.addWidget(self.center_split)
 
-        # --- RIGHT PANEL: Capture / Solver / Blender Export Tabs ---
-        right_tabs = QTabWidget()
-        right_tabs.setMinimumWidth(310)
-        right_tabs.setMaximumWidth(390)
-        self.right_tabs = right_tabs
+        # RIGHT CONTEXTUAL INSPECTOR (Scrollable Mode-Synced Stack — Zero Clutter!)
+        right_scroll = QScrollArea()
+        right_scroll.setWidgetResizable(True)
+        right_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        right_scroll.setMinimumWidth(315)
+        right_scroll.setMaximumWidth(375)
 
-        right_tabs.addTab(self._build_capture_tab(), "Capture")
-        right_tabs.addTab(self._build_solver_tab(), "GPU Solver")
-        right_tabs.addTab(self._build_export_tab(), "Blender / RAGE")
-        main_split.addWidget(right_tabs)
+        self.inspector_stack = QStackedWidget()
+        self.inspector_stack.addWidget(self._build_capture_panel())
+        self.inspector_stack.addWidget(self._build_review_panel())
+        self.inspector_stack.addWidget(self._build_export_panel())
+        right_scroll.setWidget(self.inspector_stack)
+        main_split.addWidget(right_scroll)
 
-        main_split.setSizes([250, 930, 340])
+        main_split.setSizes([235, 960, 340])
 
         # Bottom Timeline Bar
         self.timeline = TimelineWidget()
@@ -566,143 +668,141 @@ class MocapStudioWindow(QMainWindow):
         self.timeline.speed_changed.connect(self._on_speed_changed)
         root_lay.addWidget(self.timeline)
 
-        # Status Bar
         self.status = QStatusBar()
         self.setStatusBar(self.status)
-        self.status.showMessage("Ready — Plug in Kinect v2 to capture, or load/create a take to solve & export.")
+        self.status.showMessage(f"Kinect Mocap Studio v{APP_VERSION} Ready — Capture, Polish, or Stream Live to Blender 5.3.")
 
-    def _build_capture_tab(self) -> QWidget:
+    # --- Panel 0: Capture ---
+    def _build_capture_panel(self) -> QWidget:
         w = QWidget()
         lay = QVBoxLayout(w)
+        lay.setContentsMargins(4, 0, 4, 4)
         lay.setSpacing(10)
 
-        grp_rec = QGroupBox("Take Recording")
-        f = QFormLayout(grp_rec)
+        card_rec, rl = _make_card("Capture Take")
+        f = QFormLayout()
+        f.setSpacing(7)
         self.edit_take_name = QLineEdit()
         self.edit_take_name.setPlaceholderText("Auto (e.g. gta6_walk_01)")
         f.addRow("Take Name:", self.edit_take_name)
 
         self.combo_countdown = QComboBox()
-        self.combo_countdown.addItems(["0 sec (Instant)", "3 sec (Audio Beep)", "5 sec (Walk into frame)", "10 sec"])
+        self.combo_countdown.addItems(["0 sec (Instant)", "3 sec (Beep)", "5 sec (Walk in)", "10 sec"])
         self.combo_countdown.setCurrentIndex(1)
         f.addRow("Countdown:", self.combo_countdown)
+        rl.addLayout(f)
 
-        # Synchronized Audio Mic selector (supports Kinect v2 4-Mic Array or studio condenser mic!)
+        self.btn_record = QPushButton("● START RECORDING  [F9]")
+        self.btn_record.setObjectName("recordBtn")
+        self.btn_record.clicked.connect(self.toggle_recording)
+        rl.addWidget(self.btn_record)
+        lay.addWidget(card_rec)
+
+        # Compact Live Telemetry Card
+        card_tel, tl = _make_card("Sensor Telemetry")
+        grid = QGridLayout()
+        grid.setSpacing(6)
+        self.lbl_stat_fps = self._make_tile(grid, 0, 0, "CAPTURE FPS", "0.0 FPS")
+        self.lbl_stat_bodies = self._make_tile(grid, 0, 1, "BODIES", "0 tracked")
+        self.lbl_stat_floor = self._make_tile(grid, 1, 0, "FLOOR HEIGHT", "Pending")
+        self.lbl_stat_rec = self._make_tile(grid, 1, 1, "RECORDER", "Idle")
+        tl.addLayout(grid)
+        lay.addWidget(card_tel)
+
+        # Collapsible Hardware Extras (Audio, 2nd Cam, Live AI, Live Link Port)
+        drw_hw = CollapsibleDrawer("Audio, 2nd Camera & Live Link", expanded=False)
+        hf = QFormLayout()
+        hf.setSpacing(7)
+
         row_mic = QHBoxLayout()
         self.combo_audio_mic = QComboBox()
         self.btn_ref_mic = QPushButton("↻")
-        self.btn_ref_mic.setFixedWidth(26)
-        self.btn_ref_mic.setToolTip("Refresh audio input devices")
+        self.btn_ref_mic.setFixedWidth(28)
         self.btn_ref_mic.clicked.connect(self._populate_audio_mics)
         row_mic.addWidget(self.combo_audio_mic, 1)
         row_mic.addWidget(self.btn_ref_mic)
-        f.addRow("Audio Mic:", row_mic)
+        hf.addRow("Audio Mic:", row_mic)
         self._populate_audio_mics()
 
-        # Optional 2nd USB / Phone Side-Angle Camera
         row_c2 = QHBoxLayout()
         self.combo_cam2 = QComboBox()
         self.combo_cam2.addItem("Disabled (Kinect Only)", -1)
         self.btn_scan_cam2 = QPushButton("Scan")
         self.btn_scan_cam2.setFixedWidth(48)
-        self.btn_scan_cam2.setToolTip("Scan for a 2nd USB webcam or phone camera (DroidCam / Camo / Iriun)")
         self.btn_scan_cam2.clicked.connect(self._scan_secondary_cameras)
         row_c2.addWidget(self.combo_cam2, 1)
         row_c2.addWidget(self.btn_scan_cam2)
-        f.addRow("2nd Camera:", row_c2)
+        hf.addRow("2nd Cam:", row_c2)
+
+        self.spin_ll_port = QSpinBox()
+        self.spin_ll_port.setRange(1024, 65535)
+        self.spin_ll_port.setValue(DEFAULT_LIVE_LINK_PORT)
+        hf.addRow("UDP Port:", self.spin_ll_port)
 
         self.chk_live_ai = QCheckBox("Live RTX WholeBody + Face Preview")
-        self.chk_live_ai.setToolTip("Runs live GPU 133-kpt + 52 ARKit face preview alongside Kinect capture")
         self.chk_live_ai.toggled.connect(self._on_live_ai_toggled)
-        f.addRow(self.chk_live_ai)
-        lay.addWidget(grp_rec)
+        hf.addRow(self.chk_live_ai)
+        drw_hw.body_layout.addLayout(hf)
+        lay.addWidget(drw_hw)
 
-        self.btn_record = QPushButton("● START RECORDING  [F9]")
-        self.btn_record.setObjectName("recordBtn")
-        self.btn_record.clicked.connect(self.toggle_recording)
-        lay.addWidget(self.btn_record)
-
-        grp_stats = QGroupBox("Live Sensor Telemetry")
-        sf = QFormLayout(grp_stats)
-        self.lbl_stat_fps = QLabel("0.0 FPS")
-        self.lbl_stat_bodies = QLabel("0 tracked")
-        self.lbl_stat_floor = QLabel("Not detected")
-        self.lbl_stat_rec = QLabel("Idle")
-        for lbl in (self.lbl_stat_fps, self.lbl_stat_bodies, self.lbl_stat_floor, self.lbl_stat_rec):
-            lbl.setStyleSheet("font-family: Consolas; color: #a7d4f2;")
-        sf.addRow("Capture Rate:", self.lbl_stat_fps)
-        sf.addRow("Bodies in View:", self.lbl_stat_bodies)
-        sf.addRow("Floor Height:", self.lbl_stat_floor)
-        sf.addRow("Recorder:", self.lbl_stat_rec)
-        lay.addWidget(grp_stats)
-
-        tip = QLabel(
-            "Tip: Stand 2.0–3.5m in front of the Kinect v2 with your full body in frame. "
-            "Record raw takes first at locked 30 FPS, then run the GPU Solver for maximum "
-            "cinematic quality (fingers + face + locked feet)."
-        )
-        tip.setWordWrap(True)
-        tip.setStyleSheet("color: #7c8ca3; font-size: 11px; padding: 4px;")
-        lay.addWidget(tip)
         lay.addStretch(1)
         return w
 
-    def _build_solver_tab(self) -> QWidget:
+    # --- Panel 1: Review, GPU Solve & Instant Polish ---
+    def _build_review_panel(self) -> QWidget:
         w = QWidget()
         lay = QVBoxLayout(w)
+        lay.setContentsMargins(4, 0, 4, 4)
         lay.setSpacing(10)
 
-        grp_prof = QGroupBox("Cinematic Hybrid AI + Kinect Solver")
-        f = QFormLayout(grp_prof)
+        # Primary GPU Solve Card (clean — only essential choices visible!)
+        card_s, sl = _make_card("RTX GPU AI Solver")
+        sf = QFormLayout()
+        sf.setSpacing(7)
 
         self.combo_ai_backend = QComboBox()
         self.combo_ai_backend.addItems([AI_BACKEND_GVHMR, AI_BACKEND_RTMW, AI_BACKEND_KINECT])
         self.combo_ai_backend.setCurrentText(AI_BACKEND_GVHMR)
-        f.addRow("AI Engine:", self.combo_ai_backend)
-
-        self.combo_preset = QComboBox()
-        self.combo_preset.addItems(["Cinematic Smooth", "Action / Fast Moves", "Raw / Minimal Filter"])
-        self.combo_preset.currentTextChanged.connect(self._apply_solver_preset)
-        f.addRow("Preset:", self.combo_preset)
+        sf.addRow("AI Engine:", self.combo_ai_backend)
 
         self.combo_target_fps = QComboBox()
         self.combo_target_fps.addItem("Native Take FPS", 0.0)
         self.combo_target_fps.addItem("30 FPS (RAGE / GTA Standard)", 30.0)
         self.combo_target_fps.addItem("60 FPS (Smooth / Slow-Mo)", 60.0)
         self.combo_target_fps.setCurrentIndex(1)
-        f.addRow("Output FPS:", self.combo_target_fps)
+        sf.addRow("Output FPS:", self.combo_target_fps)
+        sl.addLayout(sf)
 
-        self.chk_highres_hands = QCheckBox("Dedicated Full-Res 1080p 3D Hand AI")
-        self.chk_highres_hands.setChecked(True)
-        f.addRow(self.chk_highres_hands)
+        self.btn_solve = QPushButton("⚡ SOLVE TAKE ON GPU")
+        self.btn_solve.setObjectName("solveBtn")
+        self.btn_solve.clicked.connect(self._start_solve)
+        sl.addWidget(self.btn_solve)
 
-        self.chk_fingers = QCheckBox("Solve 30 Finger Bones (Hands)")
-        self.chk_fingers.setChecked(True)
-        f.addRow(self.chk_fingers)
+        self.btn_cancel_solve = QPushButton("Cancel Solve")
+        self.btn_cancel_solve.setVisible(False)
+        self.btn_cancel_solve.clicked.connect(self._cancel_solve)
+        sl.addWidget(self.btn_cancel_solve)
 
-        self.chk_face = QCheckBox("Extract 52 ARKit Face Blendshapes")
-        self.chk_face.setChecked(True)
-        f.addRow(self.chk_face)
+        self.prog_solve = QProgressBar()
+        self.prog_solve.setRange(0, 100)
+        self.prog_solve.setVisible(False)
+        sl.addWidget(self.prog_solve)
 
-        self.chk_leg_depth = QCheckBox("Full-Body Kinect Leg Depth Fusion")
-        self.chk_leg_depth.setChecked(True)
-        f.addRow(self.chk_leg_depth)
+        self.lbl_solve_status = QLabel("Select a take to solve or polish.")
+        self.lbl_solve_status.setWordWrap(True)
+        self.lbl_solve_status.setStyleSheet("color: #8b9bb4; font-size: 11px;")
+        sl.addWidget(self.lbl_solve_status)
+        lay.addWidget(card_s)
 
-        self.chk_footlock = QCheckBox("Hybrid Neural + Floor Foot Lock (2-Bone IK)")
-        self.chk_footlock.setChecked(True)
-        f.addRow(self.chk_footlock)
+        # Collapsible Solver Tuning Drawer (keeps UI ultra-clean!)
+        drw_tune = CollapsibleDrawer("Solver Precision & Options", expanded=False)
+        tf = QFormLayout()
+        tf.setSpacing(6)
 
-        self.chk_ground_snap = QCheckBox("Snap Resting Feet to Floor (Z=0)")
-        self.chk_ground_snap.setChecked(True)
-        f.addRow(self.chk_ground_snap)
-
-        self.chk_trim_only = QCheckBox("Solve Trim Range Only (In → Out, Faster)")
-        self.chk_trim_only.setChecked(False)
-        f.addRow(self.chk_trim_only)
-        lay.addWidget(grp_prof)
-
-        grp_tune = QGroupBox("Precision Tuning")
-        tf = QFormLayout(grp_tune)
+        self.combo_preset = QComboBox()
+        self.combo_preset.addItems(["Cinematic Smooth", "Action / Fast Moves", "Raw / Minimal Filter"])
+        self.combo_preset.currentTextChanged.connect(self._apply_solver_preset)
+        tf.addRow("Preset:", self.combo_preset)
 
         self.slider_depth_w = QSlider(Qt.Horizontal)
         self.slider_depth_w.setRange(0, 100)
@@ -712,115 +812,186 @@ class MocapStudioWindow(QMainWindow):
         row_dw = QHBoxLayout()
         row_dw.addWidget(self.slider_depth_w, 1)
         row_dw.addWidget(self.lbl_depth_w)
-        tf.addRow("Kinect Depth Fusion:", row_dw)
+        tf.addRow("Depth Fusion:", row_dw)
 
         self.spin_smooth = QSpinBox()
         self.spin_smooth.setRange(1, 17)
         self.spin_smooth.setSingleStep(2)
         self.spin_smooth.setValue(9)
-        tf.addRow("Zero-Phase Smooth:", self.spin_smooth)
+        tf.addRow("Smoothing:", self.spin_smooth)
 
         self.spin_foot_spd = QDoubleSpinBox()
         self.spin_foot_spd.setRange(0.05, 1.0)
         self.spin_foot_spd.setSingleStep(0.05)
         self.spin_foot_spd.setValue(0.32)
         self.spin_foot_spd.setSuffix(" m/s")
-        tf.addRow("Foot Lock Speed:", self.spin_foot_spd)
-        lay.addWidget(grp_tune)
+        tf.addRow("Foot Speed:", self.spin_foot_spd)
 
-        self.btn_solve = QPushButton("⚡ SOLVE TAKE ON GPU")
-        self.btn_solve.setObjectName("solveBtn")
-        self.btn_solve.clicked.connect(self._start_solve)
-        lay.addWidget(self.btn_solve)
+        self.chk_highres_hands = QCheckBox("1080p Dual-Scale 3D Hand AI")
+        self.chk_highres_hands.setChecked(True)
+        self.chk_fingers = QCheckBox("30 Articulated Finger Bones")
+        self.chk_fingers.setChecked(True)
+        self.chk_face = QCheckBox("52 ARKit Facial Blendshapes")
+        self.chk_face.setChecked(True)
+        self.chk_leg_depth = QCheckBox("Full-Body Kinect Leg Depth")
+        self.chk_leg_depth.setChecked(True)
+        self.chk_footlock = QCheckBox("Zero-Penetration Foot Lock IK")
+        self.chk_footlock.setChecked(True)
+        self.chk_ground_snap = QCheckBox("Hard Floor Clearance (Y >= 0)")
+        self.chk_ground_snap.setChecked(True)
+        self.chk_trim_only = QCheckBox("Solve Trim Range Only (Faster)")
+        self.chk_trim_only.setChecked(False)
 
-        self.btn_cancel_solve = QPushButton("Cancel Solve")
-        self.btn_cancel_solve.setVisible(False)
-        self.btn_cancel_solve.clicked.connect(self._cancel_solve)
-        lay.addWidget(self.btn_cancel_solve)
+        for chk in (
+            self.chk_highres_hands, self.chk_fingers, self.chk_face,
+            self.chk_leg_depth, self.chk_footlock, self.chk_ground_snap, self.chk_trim_only,
+        ):
+            tf.addRow(chk)
+        drw_tune.body_layout.addLayout(tf)
+        lay.addWidget(drw_tune)
 
-        self.prog_solve = QProgressBar()
-        self.prog_solve.setRange(0, 100)
-        self.prog_solve.setValue(0)
-        self.prog_solve.setVisible(False)
-        lay.addWidget(self.prog_solve)
+        # Take Health & Instant CPU Polish Card (<0.5s, Zero GPU Wait!)
+        card_pol, pl = _make_card("")
+        phdr = QHBoxLayout()
+        pt = QLabel("TAKE HEALTH & INSTANT POLISH")
+        pt.setObjectName("sectionTitle")
+        self.lbl_health_grade = QLabel("UNSOLVED")
+        self.lbl_health_grade.setObjectName("badgeAmber")
+        phdr.addWidget(pt)
+        phdr.addStretch(1)
+        phdr.addWidget(self.lbl_health_grade)
+        pl.addLayout(phdr)
 
-        self.lbl_solve_status = QLabel("Select a take from the Take Library to solve.")
-        self.lbl_solve_status.setWordWrap(True)
-        self.lbl_solve_status.setStyleSheet("color: #8ba0b8; font-size: 11px;")
-        lay.addWidget(self.lbl_solve_status)
+        hg = QGridLayout()
+        hg.setSpacing(6)
+        self.lbl_m_floor = self._make_tile(hg, 0, 0, "FLOOR MIN", "—")
+        self.lbl_m_slide = self._make_tile(hg, 0, 1, "FOOT SLIDE", "—")
+        self.lbl_m_step = self._make_tile(hg, 1, 0, "MAX JUMP", "—")
+        self.lbl_m_cov = self._make_tile(hg, 1, 1, "FACE / HAND", "—")
+        pl.addLayout(hg)
+
+        pg = QGridLayout()
+        pg.setSpacing(6)
+        polish_specs = [
+            (0, 0, "✨ Fix Floor & Skate", "Zero-penetration floor + ankle leveling + anti-snap leg IK (<0.3s)", self._polish_floor_feet),
+            (0, 1, "🔁 Seamless Loop", "Match best pose & SLERP cross-fade Trim In→Out into a game loop", self._polish_seamless_loop),
+            (1, 0, "⇄ Mirror L ↔ R", "Anatomically flip entire 52-bone + face take Left ↔ Right", self._polish_mirror),
+            (1, 1, "⌖ Center & +Z Face", "Recenter root at origin (0,0) facing +Z", self._polish_recenter),
+            (2, 0, "🎙 Audio Lip-Sync", "Fill occluded face frames with jaw/mouth motion from audio.wav", self._polish_audio_lipsync),
+            (2, 1, "↺ Undo Polish", "Restore original GPU solve before polish edits", self._polish_restore_orig),
+        ]
+        self._polish_buttons: List[QPushButton] = []
+        for r, c, label, tip, fn in polish_specs:
+            b = QPushButton(label)
+            b.setObjectName("polishBtn")
+            b.setToolTip(tip)
+            b.clicked.connect(fn)
+            pg.addWidget(b, r, c)
+            self._polish_buttons.append(b)
+        pl.addLayout(pg)
+        lay.addWidget(card_pol)
+
         lay.addStretch(1)
         return w
 
-    def _build_export_tab(self) -> QWidget:
+    # --- Panel 2: Export & Blender 5.3 ---
+    def _build_export_panel(self) -> QWidget:
         w = QWidget()
         lay = QVBoxLayout(w)
+        lay.setContentsMargins(4, 0, 4, 4)
         lay.setSpacing(10)
 
-        grp_opt = QGroupBox("Animation Export Options")
-        f = QFormLayout(grp_opt)
-
+        card_top, tl = _make_card("Active Take")
+        f = QFormLayout()
+        f.setSpacing(5)
         self.lbl_export_take = QLabel("No take loaded")
-        self.lbl_export_take.setStyleSheet("font-weight: 700; color: #00d4ff;")
-        f.addRow("Active Take:", self.lbl_export_take)
-
+        self.lbl_export_take.setStyleSheet("font-weight: 700; color: #38bdf8;")
         self.lbl_export_range = QLabel("—")
-        self.lbl_export_range.setStyleSheet("font-family: Consolas; color: #a7d4f2;")
-        f.addRow("Trim Range:", self.lbl_export_range)
+        self.lbl_export_range.setStyleSheet("font-family: Consolas; color: #93c5fd;")
+        f.addRow("Take:", self.lbl_export_take)
+        f.addRow("Range:", self.lbl_export_range)
+        tl.addLayout(f)
 
-        self.chk_exp_fingers = QCheckBox("Export 30 Finger Bones")
-        self.chk_exp_fingers.setChecked(True)
-        f.addRow(self.chk_exp_fingers)
-
-        self.chk_exp_face = QCheckBox("Export 52 ARKit Face Blendshapes")
-        self.chk_exp_face.setChecked(True)
-        f.addRow(self.chk_exp_face)
-
-        self.combo_bvh_scale = QComboBox()
-        self.combo_bvh_scale.addItems(["Meters (1.0 — Blender)", "Centimeters (100.0 — Maya/MoBu)"])
-        self.combo_bvh_scale.setCurrentIndex(0)
-        f.addRow("BVH Units:", self.combo_bvh_scale)
-        lay.addWidget(grp_opt)
-
-        self.btn_open_blender = QPushButton("🚀 Open Solved Take in Blender 5.3")
+        self.btn_open_blender = QPushButton("🚀 Open in Blender 5.3")
         self.btn_open_blender.setObjectName("blenderBtn")
         self.btn_open_blender.clicked.connect(self._export_and_open_blender)
-        lay.addWidget(self.btn_open_blender)
+        tl.addWidget(self.btn_open_blender)
+        lay.addWidget(card_top)
 
-        row_exp = QHBoxLayout()
+        # Clean 2x2 Export Grid
+        card_fmt, fl = _make_card("Export Formats")
+        eg = QGridLayout()
+        eg.setSpacing(6)
         self.btn_exp_bvh = QPushButton("Export .BVH")
         self.btn_exp_bvh.clicked.connect(self._export_bvh_dialog)
         self.btn_exp_json = QPushButton("Export .mocap.json")
         self.btn_exp_json.clicked.connect(self._export_json_dialog)
-        row_exp.addWidget(self.btn_exp_bvh)
-        row_exp.addWidget(self.btn_exp_json)
-        lay.addLayout(row_exp)
+        self.btn_exp_fbx = QPushButton("Export RAGE .FBX")
+        self.btn_exp_fbx.setToolTip("Export animated 52-bone .FBX directly via headless Blender 5.3")
+        self.btn_exp_fbx.clicked.connect(lambda: self._export_headless_blender("fbx"))
+        self.btn_exp_glb = QPushButton("Export 3D .GLB")
+        self.btn_exp_glb.setToolTip("Export animated glTF 2.0 (.glb) directly via headless Blender 5.3")
+        self.btn_exp_glb.clicked.connect(lambda: self._export_headless_blender("glb"))
+        eg.addWidget(self.btn_exp_bvh, 0, 0)
+        eg.addWidget(self.btn_exp_json, 0, 1)
+        eg.addWidget(self.btn_exp_fbx, 1, 0)
+        eg.addWidget(self.btn_exp_glb, 1, 1)
+        fl.addLayout(eg)
 
-        grp_bl = QGroupBox("Blender 5.3 + RAGE / GTA 6 Pipeline")
-        bl_lay = QVBoxLayout(grp_bl)
+        self.btn_render_mp4 = QPushButton("🎬 Render Side-by-Side Preview .MP4")
+        self.btn_render_mp4.setObjectName("polishBtn")
+        self.btn_render_mp4.clicked.connect(self._export_preview_mp4)
+        fl.addWidget(self.btn_render_mp4)
+
+        self.prog_export = QProgressBar()
+        self.prog_export.setRange(0, 100)
+        self.prog_export.setVisible(False)
+        fl.addWidget(self.prog_export)
+        lay.addWidget(card_fmt)
+
+        # Collapsible Export & Blender Options
+        drw_exp = CollapsibleDrawer("Export & Blender 5.3 Settings", expanded=False)
+        ef = QFormLayout()
+        ef.setSpacing(6)
+        self.chk_exp_fingers = QCheckBox("Include 30 Finger Bones")
+        self.chk_exp_fingers.setChecked(True)
+        self.chk_exp_face = QCheckBox("Include 52 ARKit Face Blendshapes")
+        self.chk_exp_face.setChecked(True)
+        self.combo_bvh_scale = QComboBox()
+        self.combo_bvh_scale.addItems(["Meters (1.0 — Blender)", "Centimeters (100.0 — Maya/MoBu)"])
+        ef.addRow(self.chk_exp_fingers)
+        ef.addRow(self.chk_exp_face)
+        ef.addRow("BVH Units:", self.combo_bvh_scale)
+
         bl_exe = find_blender_executable()
-        bl_lbl = QLabel(
-            f"Detected: {bl_exe.parent.name}" if bl_exe else "Blender not found in Program Files"
-        )
+        bl_lbl = QLabel(f"Detected: {bl_exe.parent.name}" if bl_exe else "Blender not found")
         bl_lbl.setStyleSheet("color: #4ade80;" if bl_exe else "color: #fbbf24;")
-        bl_lay.addWidget(bl_lbl)
+        ef.addRow("Blender:", bl_lbl)
+        drw_exp.body_layout.addLayout(ef)
 
-        self.btn_install_addon = QPushButton("Install Permanent Blender 5.3 Add-on")
+        self.btn_install_addon = QPushButton("Install Permanent Blender 5.3 Add-on (v3.0)")
         self.btn_install_addon.clicked.connect(self._install_blender_addon)
-        bl_lay.addWidget(self.btn_install_addon)
+        drw_exp.body_layout.addWidget(self.btn_install_addon)
+        lay.addWidget(drw_exp)
 
-        info = QLabel(
-            "Inside Blender 5.3, press N → 'Kinect Mocap' tab to:\n"
-            "• Import full 52-bone rig + 52 ARKit face blendshapes\n"
-            "• 1-click Rest-Compensated Retarget to RAGE SKEL_*,\n"
-            "  GTA 6 custom rigs, Mixamo, or Rigify\n"
-            "• Split horizontal travel onto SKEL_ROOT for RAGE"
-        )
-        info.setWordWrap(True)
-        info.setStyleSheet("color: #8ba0b8; font-size: 11px;")
-        bl_lay.addWidget(info)
-        lay.addWidget(grp_bl)
         lay.addStretch(1)
         return w
+
+    @staticmethod
+    def _make_tile(grid: QGridLayout, row: int, col: int, title: str, value: str) -> QLabel:
+        box = QFrame()
+        box.setObjectName("metricTile")
+        bl = QVBoxLayout(box)
+        bl.setContentsMargins(8, 6, 8, 6)
+        bl.setSpacing(2)
+        t = QLabel(title)
+        t.setStyleSheet("font-size: 9px; font-weight: 700; color: #64748b; letter-spacing: 0.6px;")
+        v = QLabel(value)
+        v.setStyleSheet("font-family: Consolas; font-size: 12px; font-weight: 700; color: #bae6fd;")
+        bl.addWidget(t)
+        bl.addWidget(v)
+        grid.addWidget(box, row, col)
+        return v
 
     def _setup_shortcuts(self) -> None:
         QShortcut(QKeySequence("F9"), self, activated=self.toggle_recording)
@@ -831,34 +1002,56 @@ class MocapStudioWindow(QMainWindow):
         QShortcut(QKeySequence("O"), self, activated=lambda: self.timeline.btn_out.click())
 
     # -----------------------------------------------------------------------
-    # Mode & Display Toggles
+    # Mode, Layers, Monitors & Live Link
     # -----------------------------------------------------------------------
     def set_mode(self, mode: str) -> None:
         self._mode = mode
         is_live = mode == "live"
-        self.btn_mode_live.setChecked(is_live)
-        self.btn_mode_review.setChecked(not is_live)
+        self.btn_mode_live.setChecked(mode == "live")
+        self.btn_mode_review.setChecked(mode == "review")
+        self.btn_mode_export.setChecked(mode == "export")
         self.capture_thread.set_paused(not is_live)
+
+        idx_map = {"live": 0, "review": 1, "export": 2}
+        self.inspector_stack.setCurrentIndex(idx_map.get(mode, 1))
         if is_live:
             self._set_playing(False)
             self.viewport.set_hud("LIVE CAPTURE", "Kinect v2 Sensor Feed")
-            self.right_tabs.setCurrentIndex(0)
-        else:
-            if self._active_reader is not None:
-                self._render_review_frame(self._playback_frame)
-            self.right_tabs.setCurrentIndex(1)
+        elif self._active_reader is not None:
+            self._render_review_frame(self._playback_frame)
+
+    def _toggle_monitors(self, visible: bool) -> None:
+        self.mon_split.setVisible(visible)
 
     def _on_display_toggles(self) -> None:
-        self.viewport.show_point_cloud = self.chk_pc.isChecked()
-        self.viewport.show_kinect_skeleton = self.chk_show_kinect.isChecked()
-        self.viewport.show_solved_skeleton = self.chk_show_solved.isChecked()
-        self.viewport.show_mannequin = self.chk_mannequin.isChecked()
-        self.capture_thread.want_point_cloud = self.chk_pc.isChecked()
-        self.capture_thread.fg_only_pc = self.chk_pc_fg.isChecked()
-        if self._mode == "review" and self._active_reader is not None:
+        self.viewport.show_mannequin = self.act_mannequin.isChecked()
+        self.viewport.show_solved_skeleton = self.act_show_solved.isChecked()
+        self.viewport.show_kinect_skeleton = self.act_show_kinect.isChecked()
+        self.viewport.show_point_cloud = self.act_pc.isChecked()
+        self.viewport.show_grid = self.act_grid.isChecked()
+        self.viewport.show_sensor_frustum = self.act_grid.isChecked()
+        self.capture_thread.want_point_cloud = self.act_pc.isChecked()
+        self.capture_thread.fg_only_pc = self.act_pc_fg.isChecked()
+        if self._mode != "live" and self._active_reader is not None:
             self._render_review_frame(self._playback_frame)
         else:
             self.viewport.update()
+
+    def _on_live_link_toggled(self, checked: bool) -> None:
+        port = int(self.spin_ll_port.value()) if hasattr(self, "spin_ll_port") else DEFAULT_LIVE_LINK_PORT
+        self.live_link.set_enabled(checked, port=port)
+        self.btn_live_link.setText(f"● LIVE :{port}" if checked else "◉ Live Link")
+        if checked:
+            self.status.showMessage(f"Streaming real-time mocap to Blender 5.3 on UDP 127.0.0.1:{port}...")
+        else:
+            self.status.showMessage("Blender Live Link stopped.")
+
+    def _on_live_ai_toggled(self, checked: bool) -> None:
+        self.live_ai_worker.set_enabled(checked)
+        if checked:
+            self.status.showMessage("Warming up Live RTX GPU WholeBody + Face preview...")
+        else:
+            self._last_live_ai = None
 
     def _populate_audio_mics(self) -> None:
         self.combo_audio_mic.clear()
@@ -886,24 +1079,13 @@ class MocapStudioWindow(QMainWindow):
                 self,
                 "Update Available",
                 f"A new version of Kinect Mocap Studio is available!\n\n"
-                f"Installed: v{APP_VERSION}\nLatest: v{latest}\n\nOpen the GitHub Releases page in your browser?",
+                f"Installed: v{APP_VERSION}\nLatest: v{latest}\n\nOpen the GitHub Releases page?",
             )
             if ans == QMessageBox.Yes:
                 import webbrowser
                 webbrowser.open(url_or_err)
         else:
-            QMessageBox.information(
-                self,
-                "Up to Date",
-                f"You are running the latest version (v{APP_VERSION}).\n\nReleases: {RELEASES_WEB_URL}",
-            )
-
-    def _on_live_ai_toggled(self, checked: bool) -> None:
-        self.live_ai_worker.set_enabled(checked)
-        if checked:
-            self.status.showMessage("Warming up Live RTX GPU WholeBody + Face preview...")
-        else:
-            self._last_live_ai = None
+            QMessageBox.information(self, "Up to Date", f"You are running the latest version (v{APP_VERSION}).\n\n{RELEASES_WEB_URL}")
 
     def _reconnect_kinect(self) -> None:
         self.lbl_sensor_badge.setText("Kinect: Reconnecting...")
@@ -912,13 +1094,13 @@ class MocapStudioWindow(QMainWindow):
         self.capture_thread.request_reconnect()
 
     def _on_sensor_status(self, available: bool, message: str) -> None:
-        self.lbl_sensor_badge.setText(f"Kinect: {'ONLINE' if available else 'DISCONNECTED'}")
+        self.lbl_sensor_badge.setText("Kinect: ONLINE" if available else "Kinect: OFFLINE")
         self.lbl_sensor_badge.setObjectName("badgeGreen" if available else "badgeRed")
         self.lbl_sensor_badge.style().polish(self.lbl_sensor_badge)
         self.status.showMessage(message)
 
     # -----------------------------------------------------------------------
-    # Live Kinect Frame Handling
+    # Live Kinect Frame Handling + Live Link UDP Streaming
     # -----------------------------------------------------------------------
     def _on_live_frame(self, frame: KinectFrame, pc_xyz, pc_rgb, depth_table) -> None:
         if self._mode != "live":
@@ -935,22 +1117,28 @@ class MocapStudioWindow(QMainWindow):
         self.viewport.set_sensor_height(fw_m)
 
         primary = select_primary_body(frame.bodies)
-        origin_xz = np.zeros(2, dtype=np.float64)
-        k_world = None
-        k_2d = None
-        k_state = None
+        origin_xz = np.array([0.0, -2.35], dtype=np.float64)
+        k_2d, k_state = None, None
 
         if primary is not None:
             k_2d = primary.joints_color_2d
             k_state = primary.joints_state
-            raw_w = cam_to_world(primary.joints_3d.astype(np.float64), R_c2w, fw_m, np.zeros(2))
-            # Center stage around actor's horizontal start or default z=2.3m
-            origin_xz = np.array([0.0, -2.35], dtype=np.float64)
             k_world = cam_to_world(primary.joints_3d.astype(np.float64), R_c2w, fw_m, origin_xz)
             k_world = self._live_filter.filter(k_world)
             self.viewport.set_kinect_skeleton(k_world, k_state)
+
+            # Stream live Kinect pose over UDP if Live Link enabled and Live AI is off
+            if self.live_link.is_enabled and not self.chk_live_ai.isChecked():
+                pseudo = kinect_25_to_pseudo_133(k_world)
+                spine_w = k_world[[0, 1, 20, 2, 3]] if np.all(k_state[[0, 1, 20, 2, 3]] > 0) else None
+                rpos, W = _solve_frame_52_world_rotations(pseudo, enable_fingers=False, spine_pts=spine_w)
+                lq = np.zeros((len(STUDIO_BONES), 4), dtype=np.float64)
+                for b in range(len(STUDIO_BONES)):
+                    pi = PARENT_INDICES[b]
+                    Rl = W[b] if pi < 0 else (W[pi].T @ W[b])
+                    lq[b] = Rotation.from_matrix(Rl).as_quat()
+                self.live_link.send_pose(rpos, lq, include_fingers=False)
         else:
-            origin_xz = np.array([0.0, -2.35], dtype=np.float64)
             self.viewport.set_kinect_skeleton(None, None)
 
         if pc_xyz is not None and len(pc_xyz) > 0:
@@ -959,49 +1147,47 @@ class MocapStudioWindow(QMainWindow):
         else:
             self.viewport.set_point_cloud(None, None)
 
-        # Submit frame to non-blocking live AI preview if enabled
         if self.chk_live_ai.isChecked():
             self.live_ai_worker.submit(frame)
 
-        wb2 = None
-        wbsc = None
-        if self._last_live_ai and self._last_live_ai.person_found:
-            wb2 = self._last_live_ai.wb_2d.copy()
-            wb2[:, 0] = (COLOR_W - 1.0) - wb2[:, 0]
-            wbsc = self._last_live_ai.wb_scores
+        if self.mon_split.isVisible():
+            wb2, wbsc = None, None
+            if self._last_live_ai and self._last_live_ai.person_found:
+                wb2 = self._last_live_ai.wb_2d.copy()
+                wb2[:, 0] = (COLOR_W - 1.0) - wb2[:, 0]
+                wbsc = self._last_live_ai.wb_scores
+            self.rgb_monitor.set_rgb_with_overlay(
+                frame.color_bgr,
+                kinect_2d=k_2d,
+                kinect_state=k_state,
+                wb_2d=wb2,
+                wb_scores=wbsc,
+                show_kinect=self.act_show_kinect.isChecked(),
+                show_ai=self.chk_live_ai.isChecked(),
+            )
+            self.depth_monitor.set_depth_frame(frame.depth, frame.body_index)
 
-        self.rgb_monitor.set_rgb_with_overlay(
-            frame.color_bgr,
-            kinect_2d=k_2d,
-            kinect_state=k_state,
-            wb_2d=wb2,
-            wb_scores=wbsc,
-            show_kinect=self.chk_show_kinect.isChecked(),
-            show_ai=self.chk_live_ai.isChecked(),
-        )
-        self.depth_monitor.set_depth_frame(frame.depth, frame.body_index)
-
-        # Telemetry & Low-Light Auto-Exposure FPS Warning
         low_light = (len(self._fps_times) >= 10) and (1.0 < fps < 26.0)
         warn_txt = f"LOW LIGHT ({fps:.0f} FPS) — Add room light for 30 FPS" if low_light else ""
+        if self.live_link.is_enabled and not warn_txt:
+            warn_txt = f"STREAMING LIVE TO BLENDER (UDP :{self.live_link.port})"
+
         if low_light:
-            self.lbl_stat_fps.setText(f"{fps:.1f} FPS (LOW LIGHT)")
-            self.lbl_stat_fps.setStyleSheet("font-family: Consolas; color: #fbbf24; font-weight: 700;")
+            self.lbl_stat_fps.setText(f"{fps:.1f} LOW LIGHT")
+            self.lbl_stat_fps.setStyleSheet("font-family: Consolas; font-size: 12px; font-weight: 700; color: #fbbf24;")
         else:
             self.lbl_stat_fps.setText(f"{fps:.1f} FPS")
-            self.lbl_stat_fps.setStyleSheet("font-family: Consolas; color: #a7d4f2;")
+            self.lbl_stat_fps.setStyleSheet("font-family: Consolas; font-size: 12px; font-weight: 700; color: #bae6fd;")
         self.lbl_stat_bodies.setText(f"{len(frame.bodies)} tracked")
         if self._last_floor is not None:
-            self.lbl_stat_floor.setText(f"{fw_m:.2f} m (locked)")
+            self.lbl_stat_floor.setText(f"{fw_m:.2f} m")
+
         if self.recorder.is_recording:
-            el = self.recorder.elapsed_sec
-            fc = self.recorder.frame_count
-            dr = self.recorder.dropped_frames
-            self.lbl_stat_rec.setText(f"REC {el:.1f}s ({fc} f, drop={dr})")
+            el, fc, dr = self.recorder.elapsed_sec, self.recorder.frame_count, self.recorder.dropped_frames
+            self.lbl_stat_rec.setText(f"REC {el:.1f}s ({fc}f)")
             self.viewport.set_hud(
                 "LIVE CAPTURE",
-                f"{fps:.1f} FPS • {len(frame.bodies)} body • Floor {fw_m:.2f}m",
-                countdown="",
+                f"{fps:.1f} FPS • {len(frame.bodies)} body • Floor {fw_m:.2f}m • Drop {dr}",
                 recording=True,
                 rec_text=f"● REC  {el:05.1f}s  ({fc}f)",
                 warning=warn_txt,
@@ -1027,12 +1213,9 @@ class MocapStudioWindow(QMainWindow):
             R_c2w, fw_m = compute_floor_transform(self._last_floor)
             primary = select_primary_body(frame.bodies)
             slot = primary.body_slot if primary is not None else -1
-            # Convert un-mirrored wb_2d back to raw Kinect mirrored color space for C++ depth query
             wb2_raw = ai_res.wb_2d[:23].copy()
             wb2_raw[:, 0] = (COLOR_W - 1.0) - wb2_raw[:, 0]
-            tof_xyz, tof_flag = self.kinect.sample_3d_from_color_uv(
-                wb2_raw, target_body_slot=slot, patch_radius=10
-            )
+            tof_xyz, tof_flag = self.kinect.sample_3d_from_color_uv(wb2_raw, target_body_slot=slot, patch_radius=10)
             k3 = primary.joints_3d if primary is not None else np.zeros((25, 3), dtype=np.float32)
             ks = primary.joints_state if primary is not None else np.zeros((25,), dtype=np.int32)
             p_cam, _ = fuse_frame_133_metric_cam(
@@ -1050,11 +1233,7 @@ class MocapStudioWindow(QMainWindow):
             spine_w = None
             if primary is not None and np.all(ks[[0, 1, 20, 2, 3]] > 0):
                 spine_w = cam_to_world(k3[[0, 1, 20, 2, 3]].astype(np.float64), R_c2w, fw_m, np.array([0.0, -2.35], dtype=np.float64))
-            rpos, W = _solve_frame_52_world_rotations(
-                p_w, enable_fingers=True, wb_scores=ai_res.wb_scores, spine_pts=spine_w
-            )
-            from scipy.spatial.transform import Rotation
-            from app.skeleton_def import PARENT_INDICES
+            rpos, W = _solve_frame_52_world_rotations(p_w, enable_fingers=True, wb_scores=ai_res.wb_scores, spine_pts=spine_w)
             lq = np.zeros((1, len(STUDIO_BONES), 4), dtype=np.float64)
             for b in range(len(STUDIO_BONES)):
                 pi = PARENT_INDICES[b]
@@ -1063,13 +1242,15 @@ class MocapStudioWindow(QMainWindow):
             bl = np.array([b.default_length for b in STUDIO_BONES], dtype=np.float64)
             bo = np.array([b.rest_offset for b in STUDIO_BONES], dtype=np.float64)
             heads, tails = reconstruct_fk(rpos[None, :], lq, bo, bl)
-            self.viewport.set_solved_pose(heads[0], tails[0], None)
+            self.viewport.set_solved_pose(heads[0], tails[0], None, local_quats=lq[0])
+            if self.live_link.is_enabled:
+                self.live_link.send_pose(rpos, lq[0], ai_res.face_blendshapes if ai_res.face_valid else None)
 
     # -----------------------------------------------------------------------
     # Recording & Countdown
     # -----------------------------------------------------------------------
     def _on_space_key(self) -> None:
-        if self._mode == "review":
+        if self._mode != "live":
             self.timeline.toggle_play()
         else:
             self.toggle_recording()
@@ -1081,24 +1262,20 @@ class MocapStudioWindow(QMainWindow):
             self.btn_record.setText("● START RECORDING  [F9]")
             self.viewport.set_hud("LIVE CAPTURE", countdown="")
             return
-
         if self.recorder.is_recording:
             self._stop_recording()
             return
-
         if not self.kinect.is_available():
             QMessageBox.warning(
                 self,
                 "Kinect v2 Not Connected",
                 "Kinect v2 is not streaming right now.\n\n"
-                "Plug in the Kinect v2 USB 3.0 + power adapter and click 'Reconnect Kinect', "
-                "or click '+ Demo Take' to test the Solver & Blender 5.3 pipeline immediately.",
+                "Plug in the Kinect v2 USB 3.0 + power adapter and click ↻, or click '+ Demo' to test the Studio.",
             )
             return
 
         self.set_mode("live")
-        cd_map = [0, 3, 5, 10]
-        secs = cd_map[self.combo_countdown.currentIndex()]
+        secs = [0, 3, 5, 10][self.combo_countdown.currentIndex()]
         if secs <= 0:
             self._begin_recording_now()
         else:
@@ -1133,13 +1310,7 @@ class MocapStudioWindow(QMainWindow):
         self.btn_record.setText("■ STOP RECORDING  [F9]")
         self.btn_record.setProperty("recording", True)
         self.btn_record.style().polish(self.btn_record)
-        extras = []
-        if mic_idx is not None:
-            extras.append("Audio WAV")
-        if cam2_idx >= 0:
-            extras.append("2nd Cam")
-        ext_txt = (" + " + " + ".join(extras)) if extras else ""
-        self.status.showMessage(f"Recording raw 1080p RGB + 16-bit Depth + Kinect Skeleton{ext_txt}...")
+        self.status.showMessage("Recording raw 1080p RGB + 16-bit Depth + Skeleton...")
 
     def _stop_recording(self) -> None:
         take_dir = self.recorder.stop()
@@ -1149,18 +1320,26 @@ class MocapStudioWindow(QMainWindow):
         self.btn_record.style().polish(self.btn_record)
         self.refresh_takes(select_path=take_dir)
         if take_dir is not None and (take_dir / "meta.json").exists():
-            self.status.showMessage(f"Saved take: {take_dir.name} — ready to review & solve on GPU!")
+            self.status.showMessage(f"Saved take: {take_dir.name} — ready to solve on GPU!")
             self.set_mode("review")
 
     # -----------------------------------------------------------------------
-    # Take Library & Review Playback
+    # Take Library, Health Metrics & Review Playback
     # -----------------------------------------------------------------------
     def refresh_takes(self, select_path: Optional[Path] = None) -> None:
+        self._all_takes = list_takes(self.takes_root)
+        self._render_take_list(select_path=select_path)
+
+    def _apply_take_filter(self, _text: str) -> None:
+        self._render_take_list(select_path=self._current_take_path)
+
+    def _render_take_list(self, select_path: Optional[Path] = None) -> None:
+        q = self.edit_take_filter.text().strip().lower() if hasattr(self, "edit_take_filter") else ""
         self.take_list.blockSignals(True)
         self.take_list.clear()
-        takes = list_takes(self.takes_root)
         target_row = -1
-        for i, t in enumerate(takes):
+        visible_takes = [t for t in self._all_takes if (not q or q in t.name.lower())]
+        for i, t in enumerate(visible_takes):
             badge = "✓ SOLVED" if t.solved else "RAW"
             tags = ""
             if (t.path / "audio.wav").exists():
@@ -1171,7 +1350,7 @@ class MocapStudioWindow(QMainWindow):
             item = QListWidgetItem(txt)
             item.setData(Qt.UserRole, str(t.path))
             if t.thumbnail_path and t.thumbnail_path.exists():
-                pm = QPixmap(str(t.thumbnail_path)).scaled(72, 42, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+                pm = QPixmap(str(t.thumbnail_path)).scaled(68, 40, Qt.KeepAspectRatio, Qt.SmoothTransformation)
                 item.setIcon(QIcon(pm))
             self.take_list.addItem(item)
             if select_path is not None and t.path.resolve() == Path(select_path).resolve():
@@ -1179,14 +1358,13 @@ class MocapStudioWindow(QMainWindow):
         self.take_list.blockSignals(False)
         if target_row >= 0:
             self.take_list.setCurrentRow(target_row)
-            self._load_take(Path(takes[target_row].path))
+            self._load_take(Path(visible_takes[target_row].path))
 
     def _on_take_selected(self, cur: Optional[QListWidgetItem], _prev) -> None:
         if cur is None:
             return
-        p = Path(cur.data(Qt.UserRole))
-        self._load_take(p)
-        if self._mode != "review":
+        self._load_take(Path(cur.data(Qt.UserRole)))
+        if self._mode == "live":
             self.set_mode("review")
 
     def _load_take(self, take_dir: Path) -> None:
@@ -1206,21 +1384,42 @@ class MocapStudioWindow(QMainWindow):
         fc = reader.solved["foot_contacts"] if reader.solved is not None else None
         self.audio_player.load(reader.audio_path)
         self.timeline.configure(
-            reader.frame_count,
-            reader.fps,
-            t_in,
-            t_out,
-            fc,
-            audio_waveform=reader.waveform_envelope,
+            reader.frame_count, reader.fps, t_in, t_out, fc, audio_waveform=reader.waveform_envelope
         )
         self._playback_frame = t_in
-        self.lbl_export_take.setText(take_dir.name + (" (SOLVED)" if reader.solved is not None else " (RAW)"))
+        self.lbl_export_take.setText(take_dir.name + ("  [✓ SOLVED]" if reader.solved is not None else "  [RAW]"))
         self._update_export_range_label(t_in, t_out)
+        self.lbl_solve_status.setStyleSheet("color: #8b9bb4; font-size: 11px;")
         self.lbl_solve_status.setText(
-            f"Take '{take_dir.name}' loaded ({reader.frame_count} frames @ {reader.fps:.1f} fps). "
-            + ("Solved rig ready for Blender!" if reader.solved is not None else "Click 'SOLVE TAKE ON GPU' to run WholeBody AI + Depth fusion.")
+            f"Loaded '{take_dir.name}' ({reader.frame_count}f @ {reader.fps:.1f}fps). "
+            + ("Ready to polish or export." if reader.solved is not None else "Click 'SOLVE TAKE ON GPU' to solve.")
         )
+        self._refresh_health_panel()
         self._render_review_frame(self._playback_frame)
+
+    def _refresh_health_panel(self) -> None:
+        r = self._active_reader
+        has_solved = r is not None and r.solved is not None
+        for b in self._polish_buttons:
+            b.setEnabled(has_solved)
+        if not has_solved:
+            self.lbl_health_grade.setText("UNSOLVED")
+            self.lbl_health_grade.setObjectName("badgeAmber")
+            self.lbl_health_grade.style().polish(self.lbl_health_grade)
+            for lbl in (self.lbl_m_floor, self.lbl_m_slide, self.lbl_m_step, self.lbl_m_cov):
+                lbl.setText("—")
+            return
+
+        rep = analyze_take_health(r.solved)
+        self.lbl_health_grade.setText(rep.grade)
+        obj_name = "badgeGreen" if rep.grade == "EXCELLENT" else ("badgeCyan" if rep.grade == "GOOD" else "badgeAmber")
+        self.lbl_health_grade.setObjectName(obj_name)
+        self.lbl_health_grade.style().polish(self.lbl_health_grade)
+
+        self.lbl_m_floor.setText(f"{rep.floor_min_cm:+.1f} cm")
+        self.lbl_m_slide.setText(f"{rep.planted_slide_p95:.2f} m/s")
+        self.lbl_m_step.setText(f"{rep.max_body_step_deg:.1f}° ({rep.worst_bone[:8]})")
+        self.lbl_m_cov.setText(f"{rep.face_cov_pct:.0f}% / {rep.hand_cov_pct:.0f}%")
 
     def _render_review_frame(self, idx: int) -> None:
         r = self._active_reader
@@ -1235,7 +1434,6 @@ class MocapStudioWindow(QMainWindow):
         R_c2w, fw_m = compute_floor_transform(med_floor)
         self.viewport.set_sensor_height(fw_m)
 
-        # Compute horizontal origin aligned to first valid Kinect hip so raw & solved align cleanly
         first_valid = int(np.argmax(np.any(kd["kinect_joints_state"] > 0, axis=1)))
         if np.any(kd["kinect_joints_state"][first_valid] > 0):
             sb0 = cam_to_world(kd["kinect_joints_3d"][first_valid, 0:1].astype(np.float64), R_c2w, fw_m, np.zeros(2))[0]
@@ -1243,7 +1441,6 @@ class MocapStudioWindow(QMainWindow):
         else:
             origin_xz = np.zeros(2, dtype=np.float64)
 
-        # Kinect native skeleton
         k_state = kd["kinect_joints_state"][idx]
         if np.any(k_state > 0):
             k_w = cam_to_world(kd["kinect_joints_3d"][idx].astype(np.float64), R_c2w, fw_m, origin_xz)
@@ -1251,9 +1448,8 @@ class MocapStudioWindow(QMainWindow):
         else:
             self.viewport.set_kinect_skeleton(None, None)
 
-        # Point cloud (if checked & calibration exists)
-        if self.chk_pc.isChecked() and r.calibration is not None:
-            pc_xyz, pc_rgb = r.compute_point_cloud(idx, stride=4, foreground_only=self.chk_pc_fg.isChecked())
+        if self.act_pc.isChecked() and r.calibration is not None:
+            pc_xyz, pc_rgb = r.compute_point_cloud(idx, stride=4, foreground_only=self.act_pc_fg.isChecked())
             if len(pc_xyz) > 0:
                 pc_w = cam_to_world(pc_xyz.astype(np.float64), R_c2w, fw_m, origin_xz)
                 self.viewport.set_point_cloud(pc_w, pc_rgb)
@@ -1262,9 +1458,8 @@ class MocapStudioWindow(QMainWindow):
         else:
             self.viewport.set_point_cloud(None, None)
 
-        # Solved 52-bone rig + face blendshapes (supports resampled 30/60 FPS takes via source_frame_map!)
-        wb2 = None
-        wbsc = None
+        wb2, wbsc = None, None
+        warn = f"LIVE LINK → BLENDER (:{self.live_link.port})" if self.live_link.is_enabled else ""
         if r.solved is not None:
             s = r.solved
             if "source_frame_map" in s and len(s["source_frame_map"]) > 0:
@@ -1274,44 +1469,144 @@ class MocapStudioWindow(QMainWindow):
                 s_idx = min(idx, len(s["joint_world_positions"]) - 1)
             s_idx = int(np.clip(s_idx, 0, len(s["joint_world_positions"]) - 1))
             s_fps = float(s["fps"])
+
             self.viewport.set_solved_pose(
                 s["joint_world_positions"][s_idx],
                 s["joint_world_tails"][s_idx],
                 s["foot_contacts"][s_idx] if "foot_contacts" in s else None,
                 local_quats=s["local_quats"][s_idx] if "local_quats" in s else None,
             )
+            # Also stream playback live to Blender 5.3 when Live Link is toggled on!
+            if self.live_link.is_enabled:
+                fbs = s["face_blendshapes"][s_idx] if "face_blendshapes" in s else None
+                self.live_link.send_pose(s["root_positions"][s_idx], s["local_quats"][s_idx], fbs)
+
             wb2 = s["wb_2d"][s_idx] if "wb_2d" in s else None
             wbsc = s["wb_scores"][s_idx] if "wb_scores" in s else None
-            if "face_blendshapes" in s and "face_valid" in s:
-                self.face_monitor.set_blendshapes(s["face_blendshapes"][s_idx], bool(np.any(s["face_valid"])))
-            else:
-                self.face_monitor.set_blendshapes(None, False)
+            if self.mon_split.isVisible():
+                if "face_blendshapes" in s and "face_valid" in s:
+                    self.face_monitor.set_blendshapes(s["face_blendshapes"][s_idx], bool(np.any(s["face_valid"])))
+                else:
+                    self.face_monitor.set_blendshapes(None, False)
             self.viewport.set_hud(
-                "PLAYBACK • SOLVED RIG",
-                f"{r.take_dir.name}  |  Frame {idx}/{r.frame_count - 1}  |  52 Bones @ {s_fps:.0f}fps + 52 Face",
+                "PLAYBACK • SOLVED",
+                f"{r.take_dir.name}  |  F{idx}/{r.frame_count - 1}  |  52 Bones @ {s_fps:.0f}fps",
+                warning=warn,
             )
         else:
             self.viewport.set_solved_pose(None, None, None)
-            self.face_monitor.set_blendshapes(None, False)
+            if self.mon_split.isVisible():
+                self.face_monitor.set_blendshapes(None, False)
             self.viewport.set_hud(
-                "PLAYBACK • RAW KINECT",
-                f"{r.take_dir.name}  |  Frame {idx}/{r.frame_count - 1}  |  Unsolved",
+                "PLAYBACK • RAW",
+                f"{r.take_dir.name}  |  F{idx}/{r.frame_count - 1}  |  Unsolved",
+                warning=warn,
             )
 
-        rgb = r.read_rgb(idx)
-        if rgb is not None:
-            self.rgb_monitor.set_rgb_with_overlay(
-                rgb,
-                kinect_2d=kd["kinect_joints_color_2d"][idx],
-                kinect_state=k_state,
-                wb_2d=wb2,
-                wb_scores=wbsc,
-                show_kinect=self.chk_show_kinect.isChecked(),
-                show_ai=self.chk_show_solved.isChecked() and wb2 is not None,
-            )
-        depth, bidx = r.read_depth_and_mask(idx)
-        self.depth_monitor.set_depth_frame(depth, bidx)
+        if self.mon_split.isVisible():
+            rgb = r.read_rgb(idx)
+            if rgb is not None:
+                self.rgb_monitor.set_rgb_with_overlay(
+                    rgb,
+                    kinect_2d=kd["kinect_joints_color_2d"][idx],
+                    kinect_state=k_state,
+                    wb_2d=wb2,
+                    wb_scores=wbsc,
+                    show_kinect=self.act_show_kinect.isChecked(),
+                    show_ai=self.act_show_solved.isChecked() and wb2 is not None,
+                )
+            depth, bidx = r.read_depth_and_mask(idx)
+            self.depth_monitor.set_depth_frame(depth, bidx)
 
+    # -----------------------------------------------------------------------
+    # Instant CPU Polish Tools (<0.5s, Non-Destructive with Auto-Backup!)
+    # -----------------------------------------------------------------------
+    def _ensure_polish_backup(self, take_dir: Path) -> None:
+        orig = take_dir / "solved_orig.npz"
+        cur = take_dir / "solved.npz"
+        if cur.exists() and not orig.exists():
+            shutil.copy2(cur, orig)
+
+    def _commit_polished(self, new_solved: Dict[str, np.ndarray], msg: str) -> None:
+        r = self._active_reader
+        if r is None:
+            return
+        self._ensure_polish_backup(r.take_dir)
+        np.savez_compressed(r.take_dir / "solved.npz", **new_solved)
+        r.reload_solved()
+        self.timeline.track.set_foot_contacts(r.solved["foot_contacts"] if "foot_contacts" in r.solved else None)
+        self._refresh_health_panel()
+        self._render_review_frame(self._playback_frame)
+        self.status.showMessage(msg)
+
+    def _polish_floor_feet(self) -> None:
+        r = self._ensure_solved_ready()
+        if r is None:
+            return
+        polished = polish_floor_and_feet(r.solved, smoothing_window=5, enable_foot_lock=True, ground_snap=True)
+        self._commit_polished(polished, "Applied Zero-Penetration Floor Snap + Ankle Leveling + Anti-Snap Leg IK!")
+
+    def _polish_mirror(self) -> None:
+        r = self._ensure_solved_ready()
+        if r is None:
+            return
+        mirrored = mirror_solved_take(r.solved)
+        self._commit_polished(mirrored, "Mirrored entire 52-bone + 52 ARKit face take Left ↔ Right!")
+
+    def _polish_recenter(self) -> None:
+        r = self._ensure_solved_ready()
+        if r is None:
+            return
+        ref = self.timeline.track.trim_in
+        if "source_frame_map" in r.solved and len(r.solved["source_frame_map"]) > 0:
+            fmap = r.solved["source_frame_map"]
+            ref = int(fmap[min(ref, len(fmap) - 1)])
+        centered = recenter_root_and_facing(r.solved, ref_frame=ref)
+        self._commit_polished(centered, "Recentered root trajectory at (0, 0) facing +Z!")
+
+    def _polish_seamless_loop(self) -> None:
+        r = self._ensure_solved_ready()
+        if r is None:
+            return
+        t_in = self.timeline.track.trim_in
+        t_out = self.timeline.track.trim_out
+        if "source_frame_map" in r.solved and len(r.solved["source_frame_map"]) > 0:
+            fmap = r.solved["source_frame_map"]
+            s0 = int(fmap[min(t_in, len(fmap) - 1)])
+            s1 = int(fmap[min(t_out, len(fmap) - 1)])
+        else:
+            s0, s1 = t_in, t_out
+        looped, (u0, u1) = make_seamless_loop(r.solved, trim_in=s0, trim_out=s1, blend_frames=12, auto_find_best_pair=True)
+        self._commit_polished(looped, f"Created seamless game loop across solved frames {u0} → {u1}!")
+
+    def _polish_audio_lipsync(self) -> None:
+        r = self._ensure_solved_ready()
+        if r is None:
+            return
+        if r.audio_path is None or not r.audio_path.exists():
+            QMessageBox.information(self, "No Audio Track", "This take has no recorded audio.wav to drive lip-sync.")
+            return
+        filled_s, n_filled = fill_audio_lipsync_gaps(r.solved, r.audio_path)
+        self._commit_polished(filled_s, f"Audio lip-sync filled {n_filled} occluded face frames from audio.wav!")
+
+    def _polish_restore_orig(self) -> None:
+        r = self._active_reader
+        if r is None:
+            return
+        orig = r.take_dir / "solved_orig.npz"
+        if not orig.exists():
+            QMessageBox.information(self, "Restore Original", "No polish edits have been applied to this take yet.")
+            return
+        shutil.copy2(orig, r.take_dir / "solved.npz")
+        r.reload_solved()
+        self.timeline.track.set_foot_contacts(r.solved["foot_contacts"] if r.solved and "foot_contacts" in r.solved else None)
+        self._refresh_health_panel()
+        self._render_review_frame(self._playback_frame)
+        self.status.showMessage("Restored original GPU solve cleanly.")
+
+    # -----------------------------------------------------------------------
+    # Playback & Timeline
+    # -----------------------------------------------------------------------
     def _on_play_toggled(self, playing: bool) -> None:
         self._set_playing(playing)
 
@@ -1330,8 +1625,7 @@ class MocapStudioWindow(QMainWindow):
         if self._active_reader is None:
             self._set_playing(False)
             return
-        t_in = self.timeline.track.trim_in
-        t_out = self.timeline.track.trim_out
+        t_in, t_out = self.timeline.track.trim_in, self.timeline.track.trim_out
         nxt = self._playback_frame + 1
         if nxt > t_out:
             nxt = t_in
@@ -1345,7 +1639,7 @@ class MocapStudioWindow(QMainWindow):
             self.audio_player.play_from(idx / max(1.0, self._active_reader.fps), self._playback_speed)
 
     def _step_frame(self, delta: int) -> None:
-        if self._mode != "review" or self._active_reader is None:
+        if self._mode == "live" or self._active_reader is None:
             return
         self._set_playing(False)
         self.timeline.seek(self._playback_frame + delta)
@@ -1365,25 +1659,25 @@ class MocapStudioWindow(QMainWindow):
     def _update_export_range_label(self, t_in: int, t_out: int) -> None:
         fps = self._active_reader.fps if self._active_reader else 30.0
         n = max(1, t_out - t_in + 1)
-        self.lbl_export_range.setText(f"{t_in} → {t_out} ({n} frames / {n / fps:.2f}s)")
+        self.lbl_export_range.setText(f"{t_in} → {t_out} ({n}f / {n / fps:.2f}s)")
 
     def _delete_selected_take(self) -> None:
         item = self.take_list.currentItem()
         if item is None:
             return
         p = Path(item.data(Qt.UserRole))
-        ans = QMessageBox.question(self, "Delete Take", f"Permanently delete take '{p.name}'?")
-        if ans != QMessageBox.Yes:
+        if QMessageBox.question(self, "Delete Take", f"Permanently delete take '{p.name}'?") != QMessageBox.Yes:
             return
         if self._active_reader is not None and self._active_reader.take_dir.resolve() == p.resolve():
             self._set_playing(False)
             self._active_reader.close()
             self._active_reader = None
+            self._current_take_path = None
         shutil.rmtree(p, ignore_errors=True)
         self.refresh_takes()
 
     # -----------------------------------------------------------------------
-    # GPU Offline Solver
+    # GPU Offline Solver & Batch Queue
     # -----------------------------------------------------------------------
     def _apply_solver_preset(self, name: str) -> None:
         s = SolverSettings.from_preset(name)
@@ -1394,7 +1688,6 @@ class MocapStudioWindow(QMainWindow):
 
     def _gather_solver_settings(self) -> SolverSettings:
         backend = self.combo_ai_backend.currentText()
-        tgt_fps = float(self.combo_target_fps.currentData() or 0.0)
         return SolverSettings(
             preset=self.combo_preset.currentText(),
             ai_backend=backend,
@@ -1408,45 +1701,9 @@ class MocapStudioWindow(QMainWindow):
             enable_foot_lock=self.chk_footlock.isChecked(),
             foot_speed_thresh=self.spin_foot_spd.value(),
             ground_snap=self.chk_ground_snap.isChecked(),
-            target_fps=tgt_fps,
+            target_fps=float(self.combo_target_fps.currentData() or 0.0),
             solve_trim_only=self.chk_trim_only.isChecked(),
         )
-
-    def _start_batch_solve(self) -> None:
-        if self._solve_thread is not None and self._solve_thread.isRunning():
-            return
-        unsolved = [t.path for t in list_takes(self.takes_root) if not t.solved]
-        if not unsolved:
-            QMessageBox.information(self, "Batch Solve", "All takes in the Take Library are already solved!")
-            return
-        self._set_playing(False)
-        self.set_mode("review")
-        settings = self._gather_solver_settings()
-        self.btn_solve.setEnabled(False)
-        self.btn_solve_all.setEnabled(False)
-        self.btn_cancel_solve.setVisible(True)
-        self.prog_solve.setVisible(True)
-        self.prog_solve.setValue(0)
-        self.lbl_solve_status.setStyleSheet("color: #8ba0b8; font-size: 11px;")
-        self.lbl_solve_status.setText(f"Starting Batch GPU Solve for {len(unsolved)} unsolved take(s)...")
-
-        bt = BatchSolveThread(unsolved, self.ai_engine, settings)
-        bt.progress.connect(self._on_solve_progress)
-        bt.take_done.connect(lambda p: self.refresh_takes(select_path=Path(p)))
-        bt.finished_all.connect(self._on_batch_done)
-        bt.failed.connect(self._on_solve_failed)
-        self._solve_thread = bt
-        bt.start()
-
-    def _on_batch_done(self, done: int, total: int) -> None:
-        self.btn_solve.setEnabled(True)
-        self.btn_solve_all.setEnabled(True)
-        self.btn_cancel_solve.setVisible(False)
-        self.prog_solve.setVisible(False)
-        self.refresh_takes(select_path=self._current_take_path)
-        msg = f"Batch solve complete: {done}/{total} take(s) solved on RTX GPU!"
-        self.lbl_solve_status.setText(msg)
-        self.status.showMessage(msg)
 
     def _start_solve(self) -> None:
         if self._current_take_path is None:
@@ -1462,22 +1719,48 @@ class MocapStudioWindow(QMainWindow):
         self.btn_cancel_solve.setVisible(True)
         self.prog_solve.setVisible(True)
         self.prog_solve.setValue(0)
-        self.lbl_solve_status.setStyleSheet("color: #8ba0b8; font-size: 11px;")
-        self.lbl_solve_status.setText("Starting RTX GPU WholeBody + Depth Solver...")
+        self.lbl_solve_status.setStyleSheet("color: #8b9bb4; font-size: 11px;")
+        self.lbl_solve_status.setText("Starting RTX GPU Hybrid AI + Kinect Solver...")
 
-        self._solve_thread = SolveThread(self._current_take_path, self.ai_engine, settings)
-        self._solve_thread.progress.connect(self._on_solve_progress)
-        self._solve_thread.finished_ok.connect(self._on_solve_done)
-        self._solve_thread.failed.connect(self._on_solve_failed)
-        self._solve_thread.start()
+        th = SolveThread(self._current_take_path, self.ai_engine, settings)
+        th.progress.connect(self._on_solve_progress)
+        th.finished_ok.connect(self._on_solve_done)
+        th.failed.connect(self._on_solve_failed)
+        self._solve_thread = th
+        th.start()
+
+    def _start_batch_solve(self) -> None:
+        if self._solve_thread is not None and self._solve_thread.isRunning():
+            return
+        unsolved = [t.path for t in list_takes(self.takes_root) if not t.solved]
+        if not unsolved:
+            QMessageBox.information(self, "Batch Solve", "All takes in the library are already solved!")
+            return
+        self._set_playing(False)
+        self.set_mode("review")
+        settings = self._gather_solver_settings()
+        self.btn_solve.setEnabled(False)
+        self.btn_solve_all.setEnabled(False)
+        self.btn_cancel_solve.setVisible(True)
+        self.prog_solve.setVisible(True)
+        self.prog_solve.setValue(0)
+        self.lbl_solve_status.setStyleSheet("color: #8b9bb4; font-size: 11px;")
+        self.lbl_solve_status.setText(f"Batch solving {len(unsolved)} unsolved take(s)...")
+
+        bt = BatchSolveThread(unsolved, self.ai_engine, settings)
+        bt.progress.connect(self._on_solve_progress)
+        bt.take_done.connect(lambda p: self.refresh_takes(select_path=Path(p)))
+        bt.finished_all.connect(self._on_batch_done)
+        bt.failed.connect(self._on_solve_failed)
+        self._solve_thread = bt
+        bt.start()
 
     def _cancel_solve(self) -> None:
         if self._solve_thread is not None:
             self._solve_thread.cancel()
 
     def _on_solve_progress(self, cur: int, total: int, msg: str) -> None:
-        pct = int(round(100.0 * cur / max(1, total)))
-        self.prog_solve.setValue(pct)
+        self.prog_solve.setValue(int(round(100.0 * cur / max(1, total))))
         self.lbl_solve_status.setText(msg)
         self.status.showMessage(msg)
 
@@ -1488,35 +1771,40 @@ class MocapStudioWindow(QMainWindow):
         self.prog_solve.setVisible(False)
         p = Path(take_dir_str)
         self.refresh_takes(select_path=p)
-        self.lbl_solve_status.setText("Solve complete! Ready to preview or open directly in Blender 5.3.")
+        self.lbl_solve_status.setText("Solve complete! Check Take Health or switch to Export.")
         self.status.showMessage(f"Solved {p.name} on RTX GPU!")
-        self.right_tabs.setCurrentIndex(2)
         self._set_playing(True)
+
+    def _on_batch_done(self, done: int, total: int) -> None:
+        self.btn_solve.setEnabled(True)
+        self.btn_solve_all.setEnabled(True)
+        self.btn_cancel_solve.setVisible(False)
+        self.prog_solve.setVisible(False)
+        self.refresh_takes(select_path=self._current_take_path)
+        msg = f"Batch solve complete: {done}/{total} take(s) solved!"
+        self.lbl_solve_status.setText(msg)
+        self.status.showMessage(msg)
 
     def _on_solve_failed(self, err: str) -> None:
         self.btn_solve.setEnabled(True)
         self.btn_solve_all.setEnabled(True)
         self.btn_cancel_solve.setVisible(False)
         self.prog_solve.setVisible(False)
-        self.lbl_solve_status.setStyleSheet("color: #ff6b86; font-size: 11px;")
+        self.lbl_solve_status.setStyleSheet("color: #fb7185; font-size: 11px;")
         self.lbl_solve_status.setText(err)
         self.status.showMessage(err)
         if not err.startswith("Solve cancelled"):
             QMessageBox.critical(self, "GPU Solver Error", err)
 
     # -----------------------------------------------------------------------
-    # Blender 5.3 & BVH Export
+    # Exports (Blender 5.3, BVH, JSON, Direct FBX/GLB, Preview MP4)
     # -----------------------------------------------------------------------
     def _ensure_solved_ready(self) -> Optional[TakeReader]:
         if self._active_reader is None:
             QMessageBox.information(self, "No Take Loaded", "Select a take from the Take Library first.")
             return None
         if self._active_reader.solved is None:
-            QMessageBox.information(
-                self,
-                "Take Not Solved Yet",
-                "Run 'SOLVE TAKE ON GPU' in the GPU Solver tab before exporting.",
-            )
+            QMessageBox.information(self, "Take Not Solved", "Run 'SOLVE TAKE ON GPU' in Review & Polish first.")
             return None
         return self._active_reader
 
@@ -1524,19 +1812,11 @@ class MocapStudioWindow(QMainWindow):
         r = self._ensure_solved_ready()
         if r is None:
             return
-        default_out = str(r.take_dir / f"{r.take_dir.name}.bvh")
-        path, _ = QFileDialog.getSaveFileName(self, "Export BVH Animation", default_out, "BVH Files (*.bvh)")
+        path, _ = QFileDialog.getSaveFileName(self, "Export BVH", str(r.take_dir / f"{r.take_dir.name}.bvh"), "BVH Files (*.bvh)")
         if not path:
             return
         scale = 1.0 if self.combo_bvh_scale.currentIndex() == 0 else 100.0
-        out = export_bvh(
-            r.solved,
-            Path(path),
-            trim_in=self.timeline.track.trim_in,
-            trim_out=self.timeline.track.trim_out,
-            include_fingers=self.chk_exp_fingers.isChecked(),
-            scale=scale,
-        )
+        out = export_bvh(r.solved, Path(path), trim_in=self.timeline.track.trim_in, trim_out=self.timeline.track.trim_out, include_fingers=self.chk_exp_fingers.isChecked(), scale=scale)
         self.status.showMessage(f"Exported BVH: {out}")
         QMessageBox.information(self, "BVH Exported", f"Saved BVH animation to:\n{out}")
 
@@ -1544,20 +1824,13 @@ class MocapStudioWindow(QMainWindow):
         r = self._ensure_solved_ready()
         if r is None:
             return
-        default_out = str(r.take_dir / f"{r.take_dir.name}.mocap.json")
-        path, _ = QFileDialog.getSaveFileName(
-            self, "Export Studio Mocap Package", default_out, "Mocap JSON (*.mocap.json)"
-        )
+        path, _ = QFileDialog.getSaveFileName(self, "Export Studio Mocap Package", str(r.take_dir / f"{r.take_dir.name}.mocap.json"), "Mocap JSON (*.mocap.json)")
         if not path:
             return
         out = export_mocap_json(
-            r.solved,
-            Path(path),
-            take_name=r.take_dir.name,
-            trim_in=self.timeline.track.trim_in,
-            trim_out=self.timeline.track.trim_out,
-            include_fingers=self.chk_exp_fingers.isChecked(),
-            include_face=self.chk_exp_face.isChecked(),
+            r.solved, Path(path), take_name=r.take_dir.name,
+            trim_in=self.timeline.track.trim_in, trim_out=self.timeline.track.trim_out,
+            include_fingers=self.chk_exp_fingers.isChecked(), include_face=self.chk_exp_face.isChecked(),
             audio_path=r.audio_path,
         )
         self.status.showMessage(f"Exported Studio Package: {out}")
@@ -1568,19 +1841,77 @@ class MocapStudioWindow(QMainWindow):
         if r is None:
             return
         out = export_mocap_json(
-            r.solved,
-            r.take_dir / f"{r.take_dir.name}.mocap.json",
-            take_name=r.take_dir.name,
-            trim_in=self.timeline.track.trim_in,
-            trim_out=self.timeline.track.trim_out,
-            include_fingers=self.chk_exp_fingers.isChecked(),
-            include_face=self.chk_exp_face.isChecked(),
+            r.solved, r.take_dir / f"{r.take_dir.name}.mocap.json", take_name=r.take_dir.name,
+            trim_in=self.timeline.track.trim_in, trim_out=self.timeline.track.trim_out,
+            include_fingers=self.chk_exp_fingers.isChecked(), include_face=self.chk_exp_face.isChecked(),
             audio_path=r.audio_path,
         )
         ok, msg = launch_in_blender(out, self.addon_path)
         self.status.showMessage(msg)
         if not ok:
             QMessageBox.warning(self, "Blender Launch", msg)
+
+    def _run_bg_export(self, fn) -> None:
+        if self._export_thread is not None and self._export_thread.isRunning():
+            return
+        self.prog_export.setVisible(True)
+        self.prog_export.setValue(0)
+        th = BackgroundExportThread(fn)
+        th.progress.connect(lambda c, t, m: (self.prog_export.setValue(int(round(100.0 * c / max(1, t)))), self.status.showMessage(m)))
+        th.finished_msg.connect(self._on_bg_export_done)
+        self._export_thread = th
+        th.start()
+
+    def _on_bg_export_done(self, ok: bool, msg: str) -> None:
+        self.prog_export.setVisible(False)
+        self.status.showMessage(msg)
+        if ok:
+            QMessageBox.information(self, "Export Complete", msg)
+        else:
+            QMessageBox.warning(self, "Export Error", msg)
+
+    def _export_headless_blender(self, fmt: str) -> None:
+        r = self._ensure_solved_ready()
+        if r is None:
+            return
+        ext = fmt.lower()
+        filt = "FBX Files (*.fbx)" if ext == "fbx" else "glTF Binary (*.glb)"
+        path, _ = QFileDialog.getSaveFileName(self, f"Export {ext.upper()}", str(r.take_dir / f"{r.take_dir.name}.{ext}"), filt)
+        if not path:
+            return
+        json_p = export_mocap_json(
+            r.solved, r.take_dir / f"{r.take_dir.name}.mocap.json", take_name=r.take_dir.name,
+            trim_in=self.timeline.track.trim_in, trim_out=self.timeline.track.trim_out,
+            include_fingers=self.chk_exp_fingers.isChecked(), include_face=self.chk_exp_face.isChecked(),
+            audio_path=r.audio_path,
+        )
+        out_p = Path(path)
+        addon_p = self.addon_path
+
+        def _work(cb):
+            cb(25, 100, f"Exporting {out_p.name} via Blender 5.3...")
+            ok, msg = export_via_blender_headless(json_p, out_p, addon_p, fmt=ext)
+            cb(100, 100, msg)
+            return ok, f"Saved to:\n{out_p}\n\n{msg}" if ok else msg
+
+        self._run_bg_export(_work)
+
+    def _export_preview_mp4(self) -> None:
+        r = self._ensure_solved_ready()
+        if r is None:
+            return
+        path, _ = QFileDialog.getSaveFileName(self, "Render Preview MP4", str(r.take_dir / f"{r.take_dir.name}_preview.mp4"), "MP4 Video (*.mp4)")
+        if not path:
+            return
+        take_d = r.take_dir
+        t_in, t_out = self.timeline.track.trim_in, self.timeline.track.trim_out
+        out_p = Path(path)
+
+        def _work(cb):
+            res = render_preview_mp4(take_d, out_p, trim_in=t_in, trim_out=t_out, progress_cb=cb)
+            return True, f"Rendered side-by-side preview video:\n{res}"
+
+        self._run_bg_export(_work)
 
     def _install_blender_addon(self) -> None:
         if not self.addon_path.exists():
@@ -1601,19 +1932,14 @@ class MocapStudioWindow(QMainWindow):
             installed.append(str(dst))
         QMessageBox.information(
             self,
-            "Blender 5.3 Add-on Installed",
-            "Installed Kinect Mocap Studio add-on to:\n\n"
-            + "\n".join(installed)
-            + "\n\nIn Blender 5.3: Edit → Preferences → Add-ons → enable 'Kinect Mocap Studio (RAGE / GTA)'.",
+            "Blender 5.3 Add-on v3.0 Installed",
+            "Installed Kinect Mocap Studio v3.0 add-on to:\n\n" + "\n".join(installed),
         )
 
     def _open_takes_folder(self) -> None:
         import os
         os.startfile(str(self.takes_root))
 
-    # -----------------------------------------------------------------------
-    # Synthetic Demo Take Generator (Great for offline testing / Blender setup)
-    # -----------------------------------------------------------------------
     def _create_demo_take(self) -> None:
         from app.demo_take import create_synthetic_demo_take
         take_dir = create_synthetic_demo_take(self.takes_root)
@@ -1623,6 +1949,7 @@ class MocapStudioWindow(QMainWindow):
 
     def closeEvent(self, event) -> None:
         self._set_playing(False)
+        self.live_link.close()
         self.audio_player.stop()
         if self.recorder.is_recording:
             self.recorder.stop()

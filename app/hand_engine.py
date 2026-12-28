@@ -80,9 +80,9 @@ class HighResHandEngine:
                 base_options=mp_python.BaseOptions(model_asset_path=str(model_path)),
                 running_mode=mp_vision.RunningMode.IMAGE,
                 num_hands=2,
-                min_hand_detection_confidence=0.35,
-                min_hand_presence_confidence=0.35,
-                min_tracking_confidence=0.35,
+                min_hand_detection_confidence=0.26,
+                min_hand_presence_confidence=0.26,
+                min_tracking_confidence=0.26,
             )
             self._landmarker = mp_vision.HandLandmarker.create_from_options(opts)
             return True
@@ -118,75 +118,74 @@ class HighResHandEngine:
         h, w = bgr_unmirrored.shape[:2]
         fa_vec = wrist_2d - elbow_2d
         fa_len = float(np.linalg.norm(fa_vec))
-        center = wrist_2d + (0.28 * fa_vec if fa_len > 20.0 else np.zeros(2))
-        side_px = float(np.clip(fa_len * 1.45 if fa_len > 30.0 else 210.0, 140.0, 380.0))
 
-        ix0 = max(0, int(round(center[0] - side_px * 0.5)))
-        iy0 = max(0, int(round(center[1] - side_px * 0.5)))
-        ix1 = min(w, int(round(center[0] + side_px * 0.5)))
-        iy1 = min(h, int(round(center[1] + side_px * 0.5)))
-        cw, ch = ix1 - ix0, iy1 - iy0
-        if cw < 40 or ch < 40:
-            return empty
+        # Dual-scale retry: tight high-res crop first; if missed (fast motion blur / reach), retry wider crop
+        attempts = [
+            (0.28, 1.45, 0.55),
+            (0.18, 1.95, 0.62),
+        ]
+        import mediapipe as mp
 
-        crop_bgr = bgr_unmirrored[iy0:iy1, ix0:ix1]
-        if min(cw, ch) < 224:
-            crop_bgr = cv2.resize(crop_bgr, (256, 256), interpolation=cv2.INTER_CUBIC)
-        crop_rgb = np.ascontiguousarray(crop_bgr[:, :, ::-1])
+        for lead_f, scale_f, max_dist_f in attempts:
+            center = wrist_2d + (lead_f * fa_vec if fa_len > 20.0 else np.zeros(2))
+            side_px = float(np.clip(fa_len * scale_f if fa_len > 30.0 else 210.0 * (scale_f / 1.45), 140.0, 440.0))
 
-        try:
-            import mediapipe as mp
-
-            mp_img = mp.Image(image_format=mp.ImageFormat.SRGB, data=crop_rgb)
-            res = self._landmarker.detect(mp_img)
-        except Exception:
-            return empty
-
-        if not res.hand_world_landmarks or not res.hand_landmarks:
-            return empty
-
-        # Pick best matching hand (closest wrist to our target wrist_2d, matching handedness if ambiguous)
-        best_i = -1
-        best_score = -1e9
-        for i, (hlm, hwlm) in enumerate(zip(res.hand_landmarks, res.hand_world_landmarks)):
-            wu = ix0 + hlm[0].x * cw
-            wv = iy0 + hlm[0].y * ch
-            dist_px = float(np.hypot(wu - wrist_2d[0], wv - wrist_2d[1]))
-            if dist_px > side_px * 0.55:
+            ix0 = max(0, int(round(center[0] - side_px * 0.5)))
+            iy0 = max(0, int(round(center[1] - side_px * 0.5)))
+            ix1 = min(w, int(round(center[0] + side_px * 0.5)))
+            iy1 = min(h, int(round(center[1] + side_px * 0.5)))
+            cw, ch = ix1 - ix0, iy1 - iy0
+            if cw < 40 or ch < 40:
                 continue
-            conf = 0.7
-            side_match = 0.0
-            if res.handedness and i < len(res.handedness) and res.handedness[i]:
-                cat = res.handedness[i][0]
-                conf = float(cat.score)
-                # Note: MediaPipe handedness assumes mirrored selfie camera, so on an un-mirrored
-                # photo a person's real Left hand often reports "Right" — prefer proximity first!
-                side_match = 0.05
-            sc = conf + side_match - dist_px / max(side_px, 1.0)
-            if sc > best_score:
-                best_score = sc
-                best_i = i
 
-        if best_i < 0:
-            return empty
+            crop_bgr = bgr_unmirrored[iy0:iy1, ix0:ix1]
+            if min(cw, ch) < 224:
+                crop_bgr = cv2.resize(crop_bgr, (256, 256), interpolation=cv2.INTER_CUBIC)
+            crop_rgb = np.ascontiguousarray(crop_bgr[:, :, ::-1])
 
-        hlm = res.hand_landmarks[best_i]
-        hwlm = res.hand_world_landmarks[best_i]
-        conf = float(res.handedness[best_i][0].score) if (res.handedness and res.handedness[best_i]) else 0.75
+            try:
+                mp_img = mp.Image(image_format=mp.ImageFormat.SRGB, data=crop_rgb)
+                res = self._landmarker.detect(mp_img)
+            except Exception:
+                continue
 
-        img_2d = np.array([[ix0 + lm.x * cw, iy0 + lm.y * ch] for lm in hlm], dtype=np.float32)
-        w3d = np.array([[lm.x, lm.y, lm.z] for lm in hwlm], dtype=np.float32)
+            if not res.hand_world_landmarks or not res.hand_landmarks:
+                continue
 
-        curls, splays, wrist_bend = self._solve_hand_angles(w3d, expected_side, elbow_2d, wrist_2d, img_2d)
-        return HandCropResult(
-            valid=True,
-            confidence=conf,
-            world_3d=w3d,
-            image_2d=img_2d,
-            curls=curls,
-            splays=splays,
-            wrist_bend=wrist_bend,
-        )
+            best_i = -1
+            best_score = -1e9
+            for i, (hlm, hwlm) in enumerate(zip(res.hand_landmarks, res.hand_world_landmarks)):
+                wu = ix0 + hlm[0].x * cw
+                wv = iy0 + hlm[0].y * ch
+                dist_px = float(np.hypot(wu - wrist_2d[0], wv - wrist_2d[1]))
+                if dist_px > side_px * max_dist_f:
+                    continue
+                conf = 0.7
+                if res.handedness and i < len(res.handedness) and res.handedness[i]:
+                    conf = float(res.handedness[i][0].score)
+                sc = conf + 0.05 - dist_px / max(side_px, 1.0)
+                if sc > best_score:
+                    best_score = sc
+                    best_i = i
+
+            if best_i >= 0:
+                hlm = res.hand_landmarks[best_i]
+                hwlm = res.hand_world_landmarks[best_i]
+                conf = float(res.handedness[best_i][0].score) if (res.handedness and res.handedness[best_i]) else 0.75
+                img_2d = np.array([[ix0 + lm.x * cw, iy0 + lm.y * ch] for lm in hlm], dtype=np.float32)
+                w3d = np.array([[lm.x, lm.y, lm.z] for lm in hwlm], dtype=np.float32)
+                curls, splays, wrist_bend = self._solve_hand_angles(w3d, expected_side, elbow_2d, wrist_2d, img_2d)
+                return HandCropResult(
+                    valid=True,
+                    confidence=conf,
+                    world_3d=w3d,
+                    image_2d=img_2d,
+                    curls=curls,
+                    splays=splays,
+                    wrist_bend=wrist_bend,
+                )
+
+        return empty
 
     @staticmethod
     def _solve_hand_angles(

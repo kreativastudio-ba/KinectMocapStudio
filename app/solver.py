@@ -1359,6 +1359,208 @@ def resample_solved_to_fps(
     return out
 
 
+def apply_zero_penetration_foot_ik(
+    root_positions: np.ndarray,
+    local_quats: np.ndarray,
+    bone_offsets: np.ndarray,
+    bone_lengths: np.ndarray,
+    fps: float,
+    neural_fc: Optional[np.ndarray] = None,
+    enable_foot_lock: bool = True,
+    ground_snap: bool = True,
+    foot_height_thresh: float = 0.11,
+    foot_speed_thresh: float = 0.32,
+) -> Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Zero-penetration floor solver + reach-safe 2-bone leg IK + ankle floor leveling + anti-snap polish.
+
+    Can be run both at the end of GPU solving AND standalone (<0.3s CPU) on any existing solved.npz!
+    Returns: (root_positions, local_quats, fk_heads, fk_tails, foot_contacts)
+    """
+    rp = np.asarray(root_positions, dtype=np.float64).copy()
+    lq = np.asarray(local_quats, dtype=np.float64).copy()
+    bo = np.asarray(bone_offsets, dtype=np.float64)
+    bl = np.asarray(bone_lengths, dtype=np.float64)
+    n_frames = len(rp)
+    foot_contacts = np.zeros((n_frames, 2), dtype=np.float32)
+    if n_frames == 0:
+        fh, ft = reconstruct_fk(rp, lq, bo, bl)
+        return rp, lq, fh, ft, foot_contacts
+
+    l_ft, r_ft = BONE_INDEX["LeftFoot"], BONE_INDEX["RightFoot"]
+    l_to, r_to = BONE_INDEX["LeftToes"], BONE_INDEX["RightToes"]
+    rest_dirs = np.array([b.rest_dir for b in STUDIO_BONES], dtype=np.float64)
+
+    def _sole_heights(fh: np.ndarray, ft: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
+        l_y = np.minimum.reduce([fh[:, l_ft, 1] - 0.055, ft[:, l_ft, 1], ft[:, l_to, 1]])
+        r_y = np.minimum.reduce([fh[:, r_ft, 1] - 0.055, ft[:, r_ft, 1], ft[:, r_to, 1]])
+        return l_y, r_y
+
+    fk_heads, fk_tails = reconstruct_fk(rp, lq, bo, bl)
+
+    # 1. Global ground alignment (5th percentile lowest sole -> Y = 0)
+    if ground_snap and n_frames >= 3:
+        ly, ry = _sole_heights(fk_heads, fk_tails)
+        y_corr = float(np.percentile(np.minimum(ly, ry), 5))
+        if abs(y_corr) < 0.45:
+            rp[:, 1] -= y_corr
+            fk_heads[:, :, 1] -= y_corr
+            fk_tails[:, :, 1] -= y_corr
+
+        # Smooth per-frame floor-clearance lift so NO foot ever dips underground!
+        ly, ry = _sole_heights(fk_heads, fk_tails)
+        min_sole = np.minimum(ly, ry)
+        raw_lift = np.maximum(0.0, -min_sole)
+        if np.any(raw_lift > 0.002):
+            lift_sm = smooth_tracks_zero_phase(raw_lift[:, None], min(9, n_frames | 1), polyorder=2)[:, 0] if n_frames >= 5 else raw_lift
+            lift = np.maximum(raw_lift, np.clip(lift_sm, 0.0, 0.35))
+            rp[:, 1] += lift
+            fk_heads[:, :, 1] += lift[:, None]
+            fk_tails[:, :, 1] += lift[:, None]
+
+    # 2. Hybrid Neural + Floor Contact Detection + Reach-Safe 2-Bone Leg IK + Ankle Leveling
+    if enable_foot_lock and n_frames >= 5:
+        dt = 1.0 / max(fps, 1.0)
+        ly, ry = _sole_heights(fk_heads, fk_tails)
+        sole_pair = (ly, ry)
+
+        for side_i, side in ((0, "Left"), (1, "Right")):
+            ul_i = BONE_INDEX[f"{side}UpperLeg"]
+            ll_i = BONE_INDEX[f"{side}LowerLeg"]
+            ft_i = BONE_INDEX[f"{side}Foot"]
+
+            ank = fk_heads[:, ft_i].astype(np.float64)
+            sole_y = sole_pair[side_i]
+            vel = np.zeros(n_frames, dtype=np.float64)
+            vel[1:] = np.linalg.norm(ank[1:, [0, 2]] - ank[:-1, [0, 2]], axis=-1) / dt
+            vel[0] = vel[1]
+
+            if neural_fc is not None and len(neural_fc) == n_frames:
+                contact = (sole_y < foot_height_thresh) & (
+                    (neural_fc[:, side_i] > 0.55) | (vel < foot_speed_thresh)
+                )
+            else:
+                contact = (sole_y < foot_height_thresh) & (vel < foot_speed_thresh)
+
+            # Morphological hysteresis: bridge <= 3-frame micro-gaps, drop < 4-frame spikes
+            for _ in range(2):
+                for t in range(1, n_frames - 1):
+                    if contact[t - 1] and contact[t + 1]:
+                        contact[t] = True
+            for t in range(1, n_frames - 1):
+                if (not contact[t - 1]) and (not contact[t + 1]):
+                    contact[t] = False
+
+            target_ank = ank.copy()
+            blend_w = np.zeros(n_frames, dtype=np.float64)
+            t = 0
+            while t < n_frames:
+                if not contact[t]:
+                    t += 1
+                    continue
+                t0 = t
+                while t < n_frames and contact[t]:
+                    t += 1
+                t1 = t
+                if (t1 - t0) < 4:
+                    continue
+                anchor_xz = np.median(ank[t0:t1, [0, 2]], axis=0)
+                anchor_y = max(0.062, float(np.percentile(ank[t0:t1, 1], 25)))
+                ramp_len = min(5.0, max(2.0, (t1 - t0) * 0.25))
+                for k in range(t0, t1):
+                    ramp = min(1.0, (k - t0 + 1) / ramp_len, (t1 - k) / ramp_len)
+                    w = 0.5 - 0.5 * np.cos(np.pi * ramp)
+                    target_ank[k, 0] = (1.0 - w) * ank[k, 0] + w * anchor_xz[0]
+                    target_ank[k, 2] = (1.0 - w) * ank[k, 2] + w * anchor_xz[1]
+                    target_ank[k, 1] = max(0.058, (1.0 - w) * ank[k, 1] + w * anchor_y)
+                    blend_w[k] = w
+
+            foot_contacts[:, side_i] = blend_w.astype(np.float32)
+
+            # Reach-safe 2-bone analytical leg IK + Ankle floor leveling
+            l_upper = float(bl[ul_i])
+            l_lower = float(bl[ll_i])
+            max_reach = 0.985 * (l_upper + l_lower)
+            for k in range(n_frames):
+                if blend_w[k] <= 0.02:
+                    continue
+                hip_p = fk_heads[k, ul_i].astype(np.float64)
+                knee_p = fk_heads[k, ll_i].astype(np.float64)
+                # Prevent knee hyperextension snaps when pelvis leans past leg reach
+                tgt = target_ank[k].copy()
+                v_ht = tgt - hip_p
+                dist_ht = float(np.linalg.norm(v_ht))
+                if dist_ht > max_reach and dist_ht > 1e-5:
+                    tgt = hip_p + v_ht * (max_reach / dist_ht)
+                    tgt[1] = max(0.058, tgt[1])
+
+                R_hips = Rotation.from_quat(lq[k, BONE_INDEX["Hips"]]).as_matrix()
+                pelvis_fwd = R_hips[:, 2]
+                new_knee, new_ank = solve_two_bone_ik(hip_p, knee_p, tgt, l_upper, l_lower, pelvis_fwd)
+
+                W_ul = R_hips @ Rotation.from_quat(lq[k, ul_i]).as_matrix()
+                W_ll = W_ul @ Rotation.from_quat(lq[k, ll_i]).as_matrix()
+                W_ft = W_ll @ Rotation.from_quat(lq[k, ft_i]).as_matrix()
+
+                old_ul_dir = _unit(W_ul @ rest_dirs[ul_i], np.array([0.0, -1.0, 0.0]))
+                new_ul_dir = _unit(new_knee - hip_p, old_ul_dir)
+                new_ll_dir = _unit(new_ank - new_knee, new_ul_dir)
+
+                W_ul_new = _shortest_arc_rotation(old_ul_dir, new_ul_dir) @ W_ul
+                W_ll_new = _shortest_arc_rotation(new_ul_dir, new_ll_dir) @ W_ul_new
+
+                # Level planted foot flat onto floor plane Y=0 so toes never dip underground!
+                f_cur = _unit(W_ft @ rest_dirs[ft_i], pelvis_fwd)
+                f_flat = np.array([f_cur[0], 0.0, f_cur[2]], dtype=np.float64)
+                if float(np.linalg.norm(f_flat)) > 0.15:
+                    f_flat = f_flat / float(np.linalg.norm(f_flat))
+                    R_lvl = _shortest_arc_rotation(f_cur, f_flat)
+                    rv_lvl = Rotation.from_matrix(R_lvl).as_rotvec() * float(blend_w[k])
+                    W_ft_new = Rotation.from_rotvec(rv_lvl).as_matrix() @ W_ft
+                else:
+                    W_ft_new = W_ft
+
+                for b_idx, R_loc in (
+                    (ul_i, R_hips.T @ W_ul_new),
+                    (ll_i, W_ul_new.T @ W_ll_new),
+                    (ft_i, W_ll_new.T @ W_ft_new),
+                ):
+                    q_b = Rotation.from_matrix(R_loc).as_quat()
+                    if k > 0 and float(np.dot(q_b, lq[k - 1, b_idx])) < 0.0:
+                        q_b = -q_b
+                    lq[k, b_idx] = q_b
+
+        # Gentle post-IK smoothing on leg bones eliminates any contact-edge knee snap
+        if n_frames >= 7:
+            for side in ("Left", "Right"):
+                for part in ("UpperLeg", "LowerLeg", "Foot"):
+                    bi = BONE_INDEX[f"{side}{part}"]
+                    q_s = smooth_tracks_zero_phase(lq[:, bi], 5, polyorder=2)
+                    q_s /= np.maximum(np.linalg.norm(q_s, axis=-1, keepdims=True), 1e-8)
+                    for k in range(1, n_frames):
+                        if float(np.dot(q_s[k], q_s[k - 1])) < 0.0:
+                            q_s[k] = -q_s[k]
+                    lq[:, bi] = q_s
+
+        # Contact-aware root-height stabilization
+        grounded = np.maximum(foot_contacts[:, 0], foot_contacts[:, 1])
+        if n_frames >= 9 and np.any(grounded > 0.4):
+            y_sm = smooth_tracks_zero_phase(rp[:, 1:2], min(11, n_frames | 1), polyorder=2)[:, 0]
+            blend_y = np.clip(grounded * 0.65, 0.0, 0.65)
+            rp[:, 1] = (1.0 - blend_y) * rp[:, 1] + blend_y * y_sm
+
+    # 3. Final FK + strict zero-penetration micro-lift guarantee (min sole >= -0.002 m!)
+    fk_heads, fk_tails = reconstruct_fk(rp, lq, bo, bl)
+    if ground_snap and n_frames >= 2:
+        ly, ry = _sole_heights(fk_heads, fk_tails)
+        pen = np.maximum(0.0, -np.minimum(ly, ry))
+        if float(pen.max()) > 0.001:
+            rp[:, 1] += pen
+            fk_heads[:, :, 1] += pen[:, None]
+            fk_tails[:, :, 1] += pen[:, None]
+
+    return rp, lq, fk_heads, fk_tails, foot_contacts
+
+
 def solve_take_gvhmr_hybrid(
     take_dir: Path,
     ai_engine: Optional[WholeBodyAIEngine],
@@ -1732,113 +1934,23 @@ def solve_take_gvhmr_hybrid(
                     if float(np.dot(local_quats[t, b], local_quats[t - 1, b])) < 0.0:
                         local_quats[t, b] = -local_quats[t, b]
 
-        # 8. Initial FK -> Ground Snap -> Hybrid Neural+Kinect Foot Lock (2-Bone Analytical Leg IK!)
-        fk_heads, fk_tails = reconstruct_fk(root_positions, local_quats, bone_offsets, bone_lengths)
-        if settings.ground_snap and n_frames >= 3:
-            fk_feet_y = np.minimum(fk_tails[:, BONE_INDEX["LeftFoot"], 1], fk_tails[:, BONE_INDEX["RightFoot"], 1])
-            y_corr = float(np.percentile(fk_feet_y, 5))
-            if abs(y_corr) < 0.45:
-                root_positions[:, 1] -= y_corr
-                fk_heads[:, :, 1] -= y_corr
-                fk_tails[:, :, 1] -= y_corr
-
-        foot_contacts = np.zeros((n_frames, 2), dtype=np.float32)
-        if settings.enable_foot_lock and n_frames >= 5:
-            dt = 1.0 / max(fps, 1.0)
-            # Neural foot contact probs from GVHMR: [L_Ank(0), L_Toe(1), R_Ank(2), R_Toe(3)]
-            neural_fc = np.column_stack([
-                np.maximum(g_out.static_conf[:, 0], g_out.static_conf[:, 1]),
-                np.maximum(g_out.static_conf[:, 2], g_out.static_conf[:, 3]),
-            ])
-            rest_dirs = np.array([b.rest_dir for b in STUDIO_BONES], dtype=np.float64)
-
-            for side_i, side in ((0, "Left"), (1, "Right")):
-                ul_i = BONE_INDEX[f"{side}UpperLeg"]
-                ll_i = BONE_INDEX[f"{side}LowerLeg"]
-                ft_i = BONE_INDEX[f"{side}Foot"]
-
-                ank = fk_heads[:, ft_i].astype(np.float64)
-                sole_y = np.minimum(fk_heads[:, ft_i, 1] - 0.05, fk_tails[:, ft_i, 1])
-                vel = np.zeros(n_frames, dtype=np.float64)
-                vel[1:] = np.linalg.norm(ank[1:, [0, 2]] - ank[:-1, [0, 2]], axis=-1) / dt
-                vel[0] = vel[1]
-
-                # Hybrid contact: GVHMR neural static confidence OR low physical speed, gated by floor proximity!
-                contact = (sole_y < settings.foot_height_thresh) & (
-                    (neural_fc[:, side_i] > 0.55) | (vel < settings.foot_speed_thresh)
-                )
-                for t in range(1, n_frames - 1):
-                    if contact[t - 1] and contact[t + 1]:
-                        contact[t] = True
-                    if (not contact[t - 1]) and (not contact[t + 1]):
-                        contact[t] = False
-
-                target_ank = ank.copy()
-                blend_w = np.zeros(n_frames, dtype=np.float64)
-                t = 0
-                while t < n_frames:
-                    if not contact[t]:
-                        t += 1
-                        continue
-                    t0 = t
-                    while t < n_frames and contact[t]:
-                        t += 1
-                    t1 = t
-                    if (t1 - t0) < 3:
-                        continue
-                    anchor_xz = np.median(ank[t0:t1, [0, 2]], axis=0)
-                    anchor_y = max(0.06, float(np.percentile(ank[t0:t1, 1], 25)))
-                    for k in range(t0, t1):
-                        ramp = min(1.0, (k - t0 + 1) / 3.0, (t1 - k) / 3.0)
-                        w = 0.5 - 0.5 * np.cos(np.pi * ramp)
-                        target_ank[k, 0] = (1.0 - w) * ank[k, 0] + w * anchor_xz[0]
-                        target_ank[k, 2] = (1.0 - w) * ank[k, 2] + w * anchor_xz[1]
-                        target_ank[k, 1] = (1.0 - w) * ank[k, 1] + w * min(ank[k, 1], anchor_y)
-                        blend_w[k] = w
-
-                foot_contacts[:, side_i] = blend_w.astype(np.float32)
-
-                # Bake 2-bone analytical leg IK cleanly back into UpperLeg & LowerLeg local quaternions!
-                l_upper = float(bone_lengths[ul_i])
-                l_lower = float(bone_lengths[ll_i])
-                for k in range(n_frames):
-                    if blend_w[k] <= 0.02:
-                        continue
-                    hip_p = fk_heads[k, ul_i].astype(np.float64)
-                    knee_p = fk_heads[k, ll_i].astype(np.float64)
-                    R_hips = Rotation.from_quat(local_quats[k, BONE_INDEX["Hips"]]).as_matrix()
-                    pelvis_fwd = R_hips[:, 2]
-                    new_knee, new_ank = solve_two_bone_ik(
-                        hip_p, knee_p, target_ank[k], l_upper, l_lower, pelvis_fwd
-                    )
-                    W_ul = R_hips @ Rotation.from_quat(local_quats[k, ul_i]).as_matrix()
-                    W_ll = W_ul @ Rotation.from_quat(local_quats[k, ll_i]).as_matrix()
-                    old_ul_dir = _unit(W_ul @ rest_dirs[ul_i], np.array([0.0, -1.0, 0.0]))
-                    new_ul_dir = _unit(new_knee - hip_p, old_ul_dir)
-                    new_ll_dir = _unit(new_ank - new_knee, new_ul_dir)
-
-                    W_ul_new = _shortest_arc_rotation(old_ul_dir, new_ul_dir) @ W_ul
-                    # Zero-twist shin parallel transport from refined UpperLeg!
-                    W_ll_new = _shortest_arc_rotation(new_ul_dir, new_ll_dir) @ W_ul_new
-
-                    q_ul = Rotation.from_matrix(R_hips.T @ W_ul_new).as_quat()
-                    q_ll = Rotation.from_matrix(W_ul_new.T @ W_ll_new).as_quat()
-                    if k > 0 and float(np.dot(q_ul, local_quats[k - 1, ul_i])) < 0.0:
-                        q_ul = -q_ul
-                    if k > 0 and float(np.dot(q_ll, local_quats[k - 1, ll_i])) < 0.0:
-                        q_ll = -q_ll
-                    local_quats[k, ul_i] = q_ul
-                    local_quats[k, ll_i] = q_ll
-
-            # Contact-aware root-height stabilization: damp high-freq pelvis bounce while feet are grounded
-            grounded = np.maximum(foot_contacts[:, 0], foot_contacts[:, 1])
-            if n_frames >= 9 and np.any(grounded > 0.4):
-                y_sm = smooth_tracks_zero_phase(root_positions[:, 1:2], min(11, n_frames | 1), polyorder=2)[:, 0]
-                blend_y = np.clip(grounded * 0.65, 0.0, 0.65)
-                root_positions[:, 1] = (1.0 - blend_y) * root_positions[:, 1] + blend_y * y_sm
-
-            # Recompute final FK after IK foot locking & root stabilization so Viewport <-> BVH <-> Blender are 1:1!
-            fk_heads, fk_tails = reconstruct_fk(root_positions, local_quats, bone_offsets, bone_lengths)
+        # 8. Zero-Penetration Floor Solver + Hybrid Neural+Kinect 2-Bone Leg IK + Ankle Leveling!
+        neural_fc = np.column_stack([
+            np.maximum(g_out.static_conf[:, 0], g_out.static_conf[:, 1]),
+            np.maximum(g_out.static_conf[:, 2], g_out.static_conf[:, 3]),
+        ])
+        root_positions, local_quats, fk_heads, fk_tails, foot_contacts = apply_zero_penetration_foot_ik(
+            root_positions=root_positions,
+            local_quats=local_quats,
+            bone_offsets=bone_offsets,
+            bone_lengths=bone_lengths,
+            fps=fps,
+            neural_fc=neural_fc,
+            enable_foot_lock=settings.enable_foot_lock,
+            ground_snap=settings.ground_snap,
+            foot_height_thresh=settings.foot_height_thresh,
+            foot_speed_thresh=settings.foot_speed_thresh,
+        )
 
         solved: Dict[str, np.ndarray] = {
             "fps": np.array(fps, dtype=np.float32),

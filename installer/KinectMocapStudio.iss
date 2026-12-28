@@ -3,7 +3,7 @@
 ; End users do NOT need Visual Studio, CMake, Git, or system Python.
 
 #ifndef MyAppVersion
-  #define MyAppVersion "2.0.1"
+  #define MyAppVersion "3.0.0"
 #endif
 
 #define MyAppName "Kinect Mocap Studio"

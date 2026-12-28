@@ -15,10 +15,12 @@ A native Windows desktop motion capture studio that combines **Xbox One Kinect v
 * **Dedicated Full-Res 1080p 3D Hand & Face AI**:
   * Zooms directly into full 1920×1080 crops of both hands (`MediaPipe HandLandmarker`) for **30 articulated finger bones** (biomechanically clamped curls, MCP splay, thumb CMC opposition, and natural wrist flexion/deviation) with smooth Kinect `HandState` fallback.
   * Extracts all **52 ARKit facial blendshapes** from zoomed 1080p face crops (`MediaPipe FaceLandmarker`).
-* **100% Native Desktop UI (PySide6 + OpenGL)** — Hardware-accelerated 3D OpenGL viewport with **directional-lit 3D shaded mannequin mesh** (with forward head visor), orbit/pan/zoom, live 3D RGB-D point cloud overlay, foot-contact ground rings, timeline **audio waveform** & synced WAV playback, RGB/Depth/Face monitors, and Take Library.
-* **Blender 5.3+ Add-on & RAGE / GTA 6 Pipeline** (`blender_addon/kinect_mocap_studio_blender.py`):
-  * Continuous gimbal-safe intrinsic `ZXY` **`.bvh`** export + lossless **`.mocap.json`** export + automatic **`audio.wav`** Video Sequencer loading + 1-click **Open in Blender 5.3**.
-  * Full **Blender 5.3 Layered/Slotted Action** support, rest-pose-compensated world-delta retargeting for **RAGE `SKEL_*` / GTA 6 / Unreal Mannequin / Mixamo / Custom JSON** profiles, interactive **T/A-Pose & Facing Yaw Alignment** controls, error-bounded keyframe simplification, 1-click **30 FPS RAGE `.fbx` export**, and automatic 52 ARKit facial Shape Key drivers.
+* **100% Native Obsidian Cinema UI (PySide6 + OpenGL)** — Clutter-free 3-mode workflow (`Capture` | `Review & Polish` | `Export`), collapsible inspector drawers, single `Layers ▾` dropdown, toggleable monitor strip for full-screen 3D staging, **directional-lit 3D shaded mannequin mesh** (with forward cyan head visor), Take Health metric tiles, timeline **audio waveform** & synced WAV playback.
+* **Instant CPU Post-Processing Suite (<0.5s, Non-Destructive)** — 1-click **Zero-Penetration Floor Snap + Ankle Leveling + Anti-Snap Leg IK**, **Seamless Game Loop Builder**, **Left ↔ Right Animation Mirror**, **Root Origin & +Z Facing Re-Center**, and **Audio-Driven Lip-Sync Gap Filler** from `audio.wav`.
+* **Real-Time Live Link UDP Streaming -> Blender 5.3+** — Stream live 30 FPS 52-bone pose + 52 ARKit face weights directly into Blender 5.3's viewport over local UDP (`127.0.0.1:9765`) with optional live keyframe recording.
+* **Blender 5.3+ Add-on, Direct FBX / GLB & Side-by-Side MP4 Export** (`blender_addon/kinect_mocap_studio_blender.py`):
+  * Export continuous gimbal-safe **`.BVH`**, lossless **`.mocap.json`**, direct **`.FBX`** / **`.GLB`** (via headless Blender 5.3), and side-by-side **RGB + 3D Preview `.MP4`** with audio.
+  * Full **Blender 5.3 Layered/Slotted Action** support, automatic **`audio.wav`** Video Sequencer loading, rest-pose-compensated world-delta retargeting for **RAGE `SKEL_*` / GTA 6 / Unreal Mannequin / Mixamo / Custom JSON** profiles, interactive **T/A-Pose & Facing Yaw Alignment** controls, error-bounded keyframe simplification, and automatic 52 ARKit facial Shape Key drivers.
 
 ---
 
@@ -38,7 +40,7 @@ A native Windows desktop motion capture studio that combines **Xbox One Kinect v
 ## Quick Start
 
 ### Option 1: Windows Installer (`.exe`) — Recommended
-Download the latest **`KinectMocapStudio-Setup-v2.0.1-win64.exe`** (or portable `.zip`) from [**GitHub Releases**](https://github.com/kreativastudio-ba/KinectMocapStudio/releases/latest):
+Download the latest **`KinectMocapStudio-Setup-v3.0.0-win64.exe`** (or portable `.zip`) from [**GitHub Releases**](https://github.com/kreativastudio-ba/KinectMocapStudio/releases/latest):
 
 * Bundles the native **`KinectMocapStudio.exe`** launcher and **precompiled `kinect_bridge.dll`** — **no Visual Studio, CMake, Git, or system Python required**.
 * Automatically installs the isolated Python 3.12 + **RTX CUDA 13 (`cu130`)** AI runtime (`PyTorch` + `onnxruntime-gpu` + `MediaPipe` + `GVHMR`) and creates Desktop / Start Menu shortcuts + optional Blender 5.3+ add-on install.
@@ -57,7 +59,7 @@ Then double-click **`KinectMocapStudio.exe`** (or **`launch_studio.bat`**).
 To build the Windows `.exe` installer and portable `.zip` yourself (requires Inno Setup 6):
 
 ```powershell
-.\installer\build_release.ps1 -Version 2.0.1
+.\installer\build_release.ps1 -Version 3.0.0
 ```
 
 > AI model checkpoints (GVHMR, HMR2.0a, ViTPose-H, RTMW3D-x, MediaPipe Hand/Face) download automatically into `models/` on first solve.

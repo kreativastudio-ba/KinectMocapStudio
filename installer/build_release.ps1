@@ -5,7 +5,7 @@
 #   - dist\SHA256SUMS.txt
 
 param(
-    [string]$Version = "2.0.1"
+    [string]$Version = "3.0.0"
 )
 
 $ErrorActionPreference = "Stop"

@@ -14,10 +14,10 @@ Features:
 bl_info = {
     "name": "Kinect Mocap Studio (RAGE / GTA)",
     "author": "Kreativa Studio",
-    "version": (2, 0, 0),
+    "version": (3, 0, 0),
     "blender": (4, 2, 0),
     "location": "View3D > Sidebar (N) > Kinect Mocap",
-    "description": "Import 52-bone + 52 ARKit face + WAV audio mocap takes; retarget & bake for RAGE / GTA 6 / Unreal / Mixamo.",
+    "description": "Import 52-bone + 52 ARKit face + WAV audio mocap takes, stream real-time Live Link UDP, & retarget for RAGE / GTA 6 / Unreal / Mixamo.",
     "category": "Animation",
 }
 
@@ -25,10 +25,11 @@ import json
 import math
 from pathlib import Path
 import re
+import socket
 from typing import Dict, List, Optional, Tuple
 
 import bpy
-from bpy.props import BoolProperty, EnumProperty, FloatProperty, PointerProperty, StringProperty
+from bpy.props import BoolProperty, EnumProperty, FloatProperty, IntProperty, PointerProperty, StringProperty
 from bpy_extras.io_utils import ExportHelper, ImportHelper
 from mathutils import Euler, Matrix, Quaternion, Vector
 
@@ -746,6 +747,21 @@ class KMocapSettings(bpy.types.PropertyGroup):
         subtype="FILE_PATH",
         default="",
     )
+    live_port: IntProperty(
+        name="Live Link UDP Port",
+        default=9765,
+        min=1024,
+        max=65535,
+    )
+    live_active: BoolProperty(
+        name="Live Link Connected",
+        default=False,
+    )
+    live_record_keys: BoolProperty(
+        name="Record Live Keyframes",
+        description="Insert keyframes at the current timeline frame while streaming live",
+        default=False,
+    )
 
 
 class KMOCAP_OT_ImportTake(bpy.types.Operator, ImportHelper):
@@ -847,6 +863,186 @@ class KMOCAP_OT_BindFace(bpy.types.Operator):
         return {"FINISHED"}
 
 
+def _apply_live_link_packet(context, pkt: dict) -> bool:
+    """Apply a single KMS_LIVE_V1 UDP packet to Target (or Source) Armature + optional Head Mesh."""
+    if pkt.get("fmt") != "KMS_LIVE_V1":
+        return False
+    cfg = context.scene.kmocap
+    arm = cfg.target_armature or cfg.source_armature
+    if arm is None or arm.type != "ARMATURE":
+        return False
+
+    quats = pkt.get("quats", {})
+    if not quats:
+        return False
+
+    # Build/cache bone mapping on the armature object
+    tgt_bones = {b.name for b in arm.data.bones}
+    bmap: Dict[str, str] = {}
+    for s_name in quats.keys():
+        if s_name in tgt_bones:
+            bmap[s_name] = s_name
+        elif s_name in RAGE_PED_MAP and RAGE_PED_MAP[s_name] in tgt_bones:
+            bmap[s_name] = RAGE_PED_MAP[s_name]
+        elif s_name in UNREAL_MANNEQUIN_MAP and UNREAL_MANNEQUIN_MAP[s_name] in tgt_bones:
+            bmap[s_name] = UNREAL_MANNEQUIN_MAP[s_name]
+        elif s_name in MIXAMO_MAP and MIXAMO_MAP[s_name] in tgt_bones:
+            bmap[s_name] = MIXAMO_MAP[s_name]
+
+    # Compute world rotation delta per source bone in Blender Z-up
+    # Parent hierarchy for standard STUDIO_BONES
+    parent_map = {
+        "Spine": "Hips", "Spine1": "Spine", "Spine2": "Spine1", "Neck": "Spine2", "Head": "Neck",
+        "LeftShoulder": "Spine2", "LeftUpperArm": "LeftShoulder", "LeftLowerArm": "LeftUpperArm", "LeftHand": "LeftLowerArm",
+        "RightShoulder": "Spine2", "RightUpperArm": "RightShoulder", "RightLowerArm": "RightUpperArm", "RightHand": "RightLowerArm",
+        "LeftUpperLeg": "Hips", "LeftLowerLeg": "LeftUpperLeg", "LeftFoot": "LeftLowerLeg", "LeftToes": "LeftFoot",
+        "RightUpperLeg": "Hips", "RightLowerLeg": "RightUpperLeg", "RightFoot": "RightLowerLeg", "RightToes": "RightFoot",
+    }
+    src_W: Dict[str, Matrix] = {}
+
+    def get_src_world(sname: str) -> Matrix:
+        if sname in src_W:
+            return src_W[sname]
+        q_arr = quats.get(sname)
+        r_loc = Quaternion(q_arr).normalized().to_matrix() if q_arr else Matrix.Identity(3)
+        par = parent_map.get(sname)
+        w_mat = (get_src_world(par) @ r_loc) if (par and par in quats) else r_loc
+        src_W[sname] = w_mat
+        return w_mat
+
+    for s_name in bmap.keys():
+        get_src_world(s_name)
+
+    tgt_rest_3 = {b.name: b.matrix_local.to_3x3().normalized() for b in arm.data.bones}
+    tgt_to_src = {t: s for s, t in bmap.items()}
+    tgt_posed_3: Dict[str, Matrix] = {}
+
+    def depth(bone):
+        d, p = 0, bone.parent
+        while p is not None:
+            d += 1
+            p = p.parent
+        return d
+
+    for tb in sorted(arm.data.bones, key=depth):
+        tname = tb.name
+        pname = tb.parent.name if tb.parent else None
+        if tname in tgt_to_src and tgt_to_src[tname] in src_W:
+            m_desired = src_W[tgt_to_src[tname]] @ tgt_rest_3[tname]
+            m_base = (
+                tgt_posed_3[pname] @ (tgt_rest_3[pname].transposed() @ tgt_rest_3[tname])
+                if (pname and pname in tgt_posed_3)
+                else tgt_rest_3[tname]
+            )
+            q_loc = (m_base.transposed() @ m_desired).to_quaternion().normalized()
+            pb = arm.pose.bones[tname]
+            pb.rotation_mode = "QUATERNION"
+            pb.rotation_quaternion = q_loc
+            if cfg.live_record_keys:
+                pb.keyframe_insert(data_path="rotation_quaternion")
+            tgt_posed_3[tname] = m_desired
+        else:
+            tgt_posed_3[tname] = (
+                tgt_posed_3[pname] @ (tgt_rest_3[pname].transposed() @ tgt_rest_3[tname])
+                if (pname and pname in tgt_posed_3)
+                else tgt_rest_3[tname]
+            )
+
+    # Apply live root translation onto Hips/Pelvis
+    root_arr = pkt.get("root")
+    tgt_hips = bmap.get("Hips")
+    if root_arr and tgt_hips and tgt_hips in arm.pose.bones:
+        rest_h = arm.data.bones[tgt_hips].head_local
+        disp = Vector(root_arr) - Vector((0.0, 0.0, rest_h.z))
+        pb_h = arm.pose.bones[tgt_hips]
+        pb_h.location = tgt_rest_3[tgt_hips].transposed() @ disp
+        if cfg.live_record_keys:
+            pb_h.keyframe_insert(data_path="location")
+
+    # Apply live 52 ARKit face weights directly to Head Mesh shape keys
+    face = pkt.get("face")
+    if face and cfg.face_mesh and getattr(cfg.face_mesh.data, "shape_keys", None):
+        sk = cfg.face_mesh.data.shape_keys
+        face_norm = {_norm_name(k): float(v) for k, v in face.items()}
+        for kb in sk.key_blocks:
+            if kb.name == "Basis":
+                continue
+            val = face.get(kb.name, face_norm.get(_norm_name(kb.name), 0.0))
+            kb.value = max(0.0, min(1.0, float(val)))
+            if cfg.live_record_keys:
+                kb.keyframe_insert(data_path="value")
+    return True
+
+
+class KMOCAP_OT_LiveLinkToggle(bpy.types.Operator):
+    bl_idname = "kmocap.live_link_toggle"
+    bl_label = "Toggle Real-Time Live Link (UDP)"
+    _timer = None
+    _sock = None
+
+    def modal(self, context, event):
+        cfg = context.scene.kmocap
+        if not cfg.live_active:
+            self._cleanup(context)
+            return {"FINISHED"}
+        if event.type == "TIMER" and self._sock is not None:
+            latest = None
+            for _ in range(16):
+                try:
+                    raw, _ = self._sock.recvfrom(65535)
+                    latest = raw
+                except BlockingIOError:
+                    break
+                except Exception:
+                    break
+            if latest is not None:
+                try:
+                    pkt = json.loads(latest.decode("utf-8"))
+                    _apply_live_link_packet(context, pkt)
+                except Exception:
+                    pass
+        return {"PASS_THROUGH"}
+
+    def execute(self, context):
+        cfg = context.scene.kmocap
+        if cfg.live_active:
+            cfg.live_active = False
+            self.report({"INFO"}, "Live Link stopped.")
+            return {"FINISHED"}
+
+        if not (cfg.target_armature or cfg.source_armature):
+            self.report({"ERROR"}, "Select a Target Rig or Source Rig before connecting Live Link.")
+            return {"CANCELLED"}
+
+        try:
+            s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            s.bind(("127.0.0.1", int(cfg.live_port)))
+            s.setblocking(False)
+            self._sock = s
+        except Exception as exc:
+            self.report({"ERROR"}, f"Could not open UDP port {cfg.live_port}: {exc}")
+            return {"CANCELLED"}
+
+        cfg.live_active = True
+        wm = context.window_manager
+        self._timer = wm.event_timer_add(1.0 / 60.0, window=context.window)
+        wm.modal_handler_add(self)
+        self.report({"INFO"}, f"Live Link listening on UDP 127.0.0.1:{cfg.live_port}!")
+        return {"RUNNING_MODAL"}
+
+    def _cleanup(self, context):
+        if self._timer is not None:
+            context.window_manager.event_timer_remove(self._timer)
+            self._timer = None
+        if self._sock is not None:
+            try:
+                self._sock.close()
+            except Exception:
+                pass
+            self._sock = None
+
+
 class KMOCAP_PT_MainPanel(bpy.types.Panel):
     bl_label = "Kinect Mocap Studio"
     bl_idname = "KMOCAP_PT_main"
@@ -884,6 +1080,13 @@ class KMOCAP_PT_MainPanel(bpy.types.Panel):
         box3.prop(cfg, "face_mesh")
         box3.operator("kmocap.bind_face", icon="DRIVER")
 
+        box4 = layout.box()
+        box4.label(text="4. Real-Time Live Link (UDP)", icon="RADIOBUT_ON" if cfg.live_active else "LINKED")
+        box4.prop(cfg, "live_port")
+        box4.prop(cfg, "live_record_keys")
+        lbl = "Stop Live Link" if cfg.live_active else "Connect Live Stream (UDP)"
+        box4.operator("kmocap.live_link_toggle", text=lbl, icon="PAUSE" if cfg.live_active else "PLAY")
+
 
 _CLASSES = (
     KMocapSettings,
@@ -892,6 +1095,7 @@ _CLASSES = (
     KMOCAP_OT_ExportDetectedMap,
     KMOCAP_OT_ExportRageFBX,
     KMOCAP_OT_BindFace,
+    KMOCAP_OT_LiveLinkToggle,
     KMOCAP_PT_MainPanel,
 )
 
