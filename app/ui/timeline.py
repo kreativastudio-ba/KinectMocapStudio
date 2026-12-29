@@ -248,10 +248,10 @@ class TimelineWidget(QWidget):
         for b in (self.btn_start, self.btn_prev, self.btn_next, self.btn_end):
             b.setObjectName("ghostBtn")
             b.setFixedSize(30, 28)
-            b.setIconSize(QSize(14, 14))
+            b.setIconSize(QSize(15, 15))
         self.btn_play.setFixedHeight(28)
-        self.btn_play.setMinimumWidth(76)
-        self.btn_play.setIconSize(QSize(14, 14))
+        self.btn_play.setMinimumWidth(78)
+        self.btn_play.setIconSize(QSize(15, 15))
 
         self.btn_start.clicked.connect(lambda: self.seek(self.track.trim_in))
         self.btn_prev.clicked.connect(lambda: self.seek(self._current_frame - 1))
@@ -308,11 +308,11 @@ class TimelineWidget(QWidget):
     def _refresh_icons(self) -> None:
         fg1 = self.tokens.qcolor("color.text.primary")
         fg2 = self.tokens.qcolor("color.text.secondary")
-        self.btn_start.setIcon(studio_icon("skip_start", fg2, 14))
-        self.btn_prev.setIcon(studio_icon("step_prev", fg2, 14))
-        self.btn_next.setIcon(studio_icon("step_next", fg2, 14))
-        self.btn_end.setIcon(studio_icon("skip_end", fg2, 14))
-        self.btn_play.setIcon(studio_icon("pause" if self._playing else "play", fg1, 14))
+        self.btn_start.setIcon(studio_icon("skip_start", fg2, 15))
+        self.btn_prev.setIcon(studio_icon("step_prev", fg2, 15))
+        self.btn_next.setIcon(studio_icon("step_next", fg2, 15))
+        self.btn_end.setIcon(studio_icon("skip_end", fg2, 15))
+        self.btn_play.setIcon(studio_icon("pause" if self._playing else "play", fg1, 15))
 
     def configure(
         self,

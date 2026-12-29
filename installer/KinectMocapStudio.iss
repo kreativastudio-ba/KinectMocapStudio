@@ -3,7 +3,7 @@
 ; End users do NOT need Visual Studio, CMake, Git, or system Python.
 
 #ifndef MyAppVersion
-  #define MyAppVersion "3.1.0"
+  #define MyAppVersion "3.1.1"
 #endif
 
 #define MyAppName "Kinect Mocap Studio"
@@ -65,9 +65,11 @@ Source: "..\tokens\*.json"; DestDir: "{app}\tokens"; Flags: ignoreversion
 ; Blender 5.3+ Add-on
 Source: "..\blender_addon\kinect_mocap_studio_blender.py"; DestDir: "{app}\blender_addon"; Flags: ignoreversion
 
-; Assets & Icons
+; Assets & Icons (App icon + Official Lucide SVG Icon Pack)
 Source: "..\assets\kinect_mocap.ico"; DestDir: "{app}\assets"; Flags: ignoreversion
 Source: "..\assets\kinect_mocap.png"; DestDir: "{app}\assets"; Flags: ignoreversion
+Source: "..\assets\icons\*.svg"; DestDir: "{app}\assets\icons"; Flags: ignoreversion
+Source: "..\assets\icons\LICENSE-lucide.txt"; DestDir: "{app}\assets\icons"; Flags: ignoreversion
 
 ; Automated Runtime Bootstrapper & Docs
 Source: "..\installer\install_runtime.ps1"; DestDir: "{app}\installer"; Flags: ignoreversion

@@ -127,7 +127,7 @@ Photographs needed: no — native desktop capture instrument; visual material is
 ## 5. Iconography
 
 - **Zero emoji anywhere in the UI.**
-- Custom vector icon library (`app/ui/icons.py`): 16×16 geometric `QPainter` vector icons with uniform `1.5px` rounded stroke caps (`Qt.RoundCap`, `Qt.RoundJoin`), dynamically tinted to semantic token colors (`text.primary`, `text.secondary`, `text.on-action`, `status.danger.fill`).
+- **Official Lucide SVG Icon Pack (ISC License):** 32 bundled 24×24 SVG icons in `assets/icons/*.svg` rendered via `PySide6.QtSvg.QSvgRenderer` (`app/ui/icons.py`) at 2× HiDPI (`15px–16px` logical size, uniform `1.9` stroke weight, rounded caps/joins), dynamically re-tinted at runtime from semantic DTCG tokens (`text.primary`, `text.secondary`, `text.on-action`, `status.danger.text`) with dedicated Normal and Disabled pixmaps.
 
 ## 6. Voice & microcopy
 

@@ -188,7 +188,7 @@ class CollapsibleDrawer(QWidget):
         self.toggle_btn.setObjectName("drawerBtn")
         self.toggle_btn.setCheckable(True)
         self.toggle_btn.setChecked(expanded)
-        self.toggle_btn.setIconSize(QSize(13, 13))
+        self.toggle_btn.setIconSize(QSize(15, 15))
         self.toggle_btn.toggled.connect(self._on_toggled)
         lay.addWidget(self.toggle_btn)
 
@@ -207,7 +207,7 @@ class CollapsibleDrawer(QWidget):
 
     def _refresh_icon(self) -> None:
         ic_name = "chevron_down" if self.toggle_btn.isChecked() else "chevron_right"
-        self.toggle_btn.setIcon(studio_icon(ic_name, self.tokens.qcolor("color.text.secondary"), 13))
+        self.toggle_btn.setIcon(studio_icon(ic_name, self.tokens.qcolor("color.text.secondary"), 15))
 
     def _on_toggled(self, checked: bool) -> None:
         self.body.setVisible(checked)
@@ -546,13 +546,13 @@ class MocapStudioWindow(QMainWindow):
             (self.btn_mode_export, "export", "export"),
         ):
             tok = "color.text.primary" if self._mode == m_key else "color.text.secondary"
-            btn.setIcon(studio_icon(ic_name, self.tokens.qcolor(tok), 14))
+            btn.setIcon(studio_icon(ic_name, self.tokens.qcolor(tok), 15))
         # Record button swaps between record dot and stop square
         rec_ic = "stop" if self.recorder.is_recording else "record"
-        self.btn_record.setIcon(studio_icon(rec_ic, self.tokens.qcolor("color.text.on-destructive"), 14))
+        self.btn_record.setIcon(studio_icon(rec_ic, self.tokens.qcolor("color.text.on-destructive"), 16))
         # Live Link swaps icon tint when live
         ll_tok = "color.status.danger.text" if self.btn_live_link.isChecked() else "color.text.secondary"
-        self.btn_live_link.setIcon(studio_icon("live_link", self.tokens.qcolor(ll_tok), 14))
+        self.btn_live_link.setIcon(studio_icon("live_link", self.tokens.qcolor(ll_tok), 15))
 
     def set_theme_preferences(self, mode: Optional[str] = None, use_windows_accent: Optional[bool] = None) -> None:
         """Switch Dark/Light polarity or Studio/Windows 11 System accent live across all widgets & DWM chrome."""
@@ -654,7 +654,7 @@ class MocapStudioWindow(QMainWindow):
             btn.setObjectName("modeTab")
             btn.setCheckable(True)
             btn.setFocusPolicy(Qt.TabFocus)
-            btn.setIconSize(QSize(14, 14))
+            btn.setIconSize(QSize(15, 15))
             btn.setToolTip(tip)
             tb.addWidget(btn)
 
@@ -680,7 +680,7 @@ class MocapStudioWindow(QMainWindow):
         self.btn_layers.setObjectName("ghostBtn")
         self.btn_layers.setFocusPolicy(Qt.TabFocus)
         self.btn_layers.setFixedHeight(28)
-        self._bind_icon(self.btn_layers, "layers", "color.text.secondary", 14)
+        self._bind_icon(self.btn_layers, "layers", "color.text.secondary", 15)
         layers_menu = QMenu(self)
         self.act_mannequin = QAction("3D shaded mannequin", self, checkable=True, checked=True)
         self.act_show_solved = QAction("Solved 52-bone rig", self, checkable=True, checked=True)
@@ -708,7 +708,7 @@ class MocapStudioWindow(QMainWindow):
         self.btn_monitors.setChecked(True)
         self.btn_monitors.setFixedHeight(28)
         self.btn_monitors.setToolTip("Show / hide RGB, Depth & Face monitor strip [M]")
-        self._bind_icon(self.btn_monitors, "monitors", "color.text.secondary", 14)
+        self._bind_icon(self.btn_monitors, "monitors", "color.text.secondary", 15)
         self.btn_monitors.toggled.connect(self._toggle_monitors)
         tb.addWidget(self.btn_monitors)
 
@@ -720,7 +720,7 @@ class MocapStudioWindow(QMainWindow):
         self.btn_live_link.setObjectName("liveLinkBtn")
         self.btn_live_link.setCheckable(True)
         self.btn_live_link.setFixedHeight(28)
-        self.btn_live_link.setIconSize(QSize(14, 14))
+        self.btn_live_link.setIconSize(QSize(15, 15))
         self.btn_live_link.setToolTip(
             f"Stream live 30 FPS skeleton + 52 ARKit face channels to Blender 5.3 over UDP :{DEFAULT_LIVE_LINK_PORT}"
         )
@@ -731,7 +731,7 @@ class MocapStudioWindow(QMainWindow):
         self.btn_reconnect.setObjectName("ghostBtn")
         self.btn_reconnect.setFixedSize(28, 28)
         self.btn_reconnect.setToolTip("Reconnect Kinect v2 sensor")
-        self._bind_icon(self.btn_reconnect, "refresh", "color.text.secondary", 14)
+        self._bind_icon(self.btn_reconnect, "refresh", "color.text.secondary", 15)
         self.btn_reconnect.clicked.connect(self._reconnect_kinect)
         tb.addWidget(self.btn_reconnect)
 
@@ -768,7 +768,7 @@ class MocapStudioWindow(QMainWindow):
         btn_ref.setObjectName("ghostBtn")
         btn_ref.setFixedSize(26, 26)
         btn_ref.setToolTip("Refresh takes list")
-        self._bind_icon(btn_ref, "refresh", "color.text.secondary", 13)
+        self._bind_icon(btn_ref, "refresh", "color.text.secondary", 14)
         btn_ref.clicked.connect(self.refresh_takes)
         left_lay.addWidget(_make_section_heading("Takes", btn_ref))
 
@@ -791,19 +791,19 @@ class MocapStudioWindow(QMainWindow):
         take_btns.setSpacing(6)
         self.btn_demo_take = QPushButton("Demo")
         self.btn_demo_take.setToolTip("Generate a synthetic demo take")
-        self._bind_icon(self.btn_demo_take, "plus", "color.text.secondary", 13)
+        self._bind_icon(self.btn_demo_take, "plus", "color.text.secondary", 14)
         self.btn_demo_take.clicked.connect(self._create_demo_take)
 
         self.btn_solve_all = QPushButton("Solve all")
         self.btn_solve_all.setToolTip("Batch-solve all unsolved RAW takes on GPU")
-        self._bind_icon(self.btn_solve_all, "batch", "color.text.secondary", 13)
+        self._bind_icon(self.btn_solve_all, "batch", "color.text.secondary", 14)
         self.btn_solve_all.clicked.connect(self._start_batch_solve)
 
         self.btn_del_take = QPushButton()
         self.btn_del_take.setObjectName("ghostBtn")
         self.btn_del_take.setFixedSize(30, 28)
         self.btn_del_take.setToolTip("Delete selected take")
-        self._bind_icon(self.btn_del_take, "trash", "color.text.secondary", 14)
+        self._bind_icon(self.btn_del_take, "trash", "color.text.secondary", 15)
         self.btn_del_take.clicked.connect(self._delete_selected_take)
 
         take_btns.addWidget(self.btn_demo_take, 1)
@@ -901,7 +901,7 @@ class MocapStudioWindow(QMainWindow):
 
         self.btn_record = QPushButton("Start recording  [F9]")
         self.btn_record.setObjectName("recordBtn")
-        self.btn_record.setIconSize(QSize(14, 14))
+        self.btn_record.setIconSize(QSize(16, 16))
         self.btn_record.clicked.connect(self.toggle_recording)
         lay.addWidget(self.btn_record)
 
@@ -994,7 +994,7 @@ class MocapStudioWindow(QMainWindow):
 
         self.btn_solve = QPushButton("Solve take on GPU")
         self.btn_solve.setObjectName("primaryBtn")
-        self._bind_icon(self.btn_solve, "solve", "color.text.on-action", 15)
+        self._bind_icon(self.btn_solve, "solve", "color.text.on-action", 16)
         self.btn_solve.clicked.connect(self._start_solve)
         lay.addWidget(self.btn_solve)
 
@@ -1116,7 +1116,7 @@ class MocapStudioWindow(QMainWindow):
         for r, c, ic_name, label, tip, fn in polish_specs:
             b = QPushButton(_escape_qt_amp(label))
             b.setToolTip(tip)
-            self._bind_icon(b, ic_name, "color.text.secondary", 14)
+            self._bind_icon(b, ic_name, "color.text.secondary", 15)
             b.clicked.connect(fn)
             pg.addWidget(b, r, c)
             self._polish_buttons.append(b)
@@ -1142,7 +1142,7 @@ class MocapStudioWindow(QMainWindow):
 
         self.btn_open_blender = QPushButton("Open in Blender 5.3")
         self.btn_open_blender.setObjectName("primaryBtn")
-        self._bind_icon(self.btn_open_blender, "blender", "color.text.on-action", 15)
+        self._bind_icon(self.btn_open_blender, "blender", "color.text.on-action", 16)
         self.btn_open_blender.clicked.connect(self._export_and_open_blender)
         lay.addWidget(self.btn_open_blender)
 
@@ -1170,7 +1170,7 @@ class MocapStudioWindow(QMainWindow):
         lay.addLayout(eg)
 
         self.btn_render_mp4 = QPushButton("Render side-by-side preview .MP4")
-        self._bind_icon(self.btn_render_mp4, "film", "color.text.secondary", 14)
+        self._bind_icon(self.btn_render_mp4, "film", "color.text.secondary", 15)
         self.btn_render_mp4.clicked.connect(self._export_preview_mp4)
         lay.addWidget(self.btn_render_mp4)
 

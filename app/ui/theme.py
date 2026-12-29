@@ -9,35 +9,22 @@ from __future__ import annotations
 from pathlib import Path
 import tempfile
 
-from PySide6.QtCore import QPointF, Qt
-from PySide6.QtGui import QColor, QImage, QPainter, QPen
+from PySide6.QtGui import QColor
 
+from app.ui.icons import render_lucide_pixmap
 from app.ui.tokens import DesignTokens
 
 
 def _render_ui_glyph_png(kind: str, color: QColor) -> str:
-    """Render a crisp 2x HiDPI QSS glyph (checkmark / chevron) tinted from DesignTokens."""
+    """Render a crisp 2x HiDPI Lucide QSS glyph (check / chevron_down) tinted from DesignTokens."""
     hx = color.name(QColor.HexRgb).lstrip("#")
     out_dir = Path(tempfile.gettempdir()) / "kinect_mocap_studio_ui_cache"
     out_dir.mkdir(parents=True, exist_ok=True)
-    p_file = out_dir / f"{kind}_{hx}.png"
+    p_file = out_dir / f"lucide_{kind}_{hx}.png"
     if not p_file.exists():
-        img = QImage(24, 24, QImage.Format_ARGB32)
-        img.fill(Qt.transparent)
-        p = QPainter(img)
-        p.setRenderHint(QPainter.Antialiasing)
-        pen = QPen(color, 2.8, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin)
-        p.setPen(pen)
-        if kind == "check":
-            p.drawLine(QPointF(5.0, 12.5), QPointF(10.0, 17.5))
-            p.drawLine(QPointF(10.0, 17.5), QPointF(19.0, 6.8))
-        elif kind == "chevron_down":
-            pen.setWidthF(2.2)
-            p.setPen(pen)
-            p.drawLine(QPointF(6.5, 9.2), QPointF(12.0, 14.8))
-            p.drawLine(QPointF(12.0, 14.8), QPointF(17.5, 9.2))
-        p.end()
-        img.save(str(p_file), "PNG")
+        sw = 2.6 if kind == "check" else 2.2
+        pm = render_lucide_pixmap(kind, color, size=14, stroke_width=sw, dpr=2)
+        pm.save(str(p_file), "PNG")
     return p_file.as_posix()
 
 

@@ -15,7 +15,7 @@ A native Windows desktop motion capture studio that combines **Xbox One Kinect v
 * **Dedicated Full-Res 1080p 3D Hand & Face AI**:
   * Zooms directly into full 1920×1080 crops of both hands (`MediaPipe HandLandmarker`) for **30 articulated finger bones** (biomechanically clamped curls, MCP splay, thumb CMC opposition, and natural wrist flexion/deviation) with smooth Kinect `HandState` fallback.
   * Extracts all **52 ARKit facial blendshapes** from zoomed 1080p face crops (`MediaPipe FaceLandmarker`).
-* **Windows 11 Fluent × Tally Console Native UI (PySide6 + OpenGL + Win32 DWM)** — Redesigned end-to-end from compiled W3C DTCG design tokens (`tokens/*.json` → `build/tokens.flat.json`) with **WCAG 2.2 AA** verified contrast, native Windows 11 DWM titlebar/border chrome, custom 1.5px geometric vector icons (zero emoji), hairline-separated zero-clutter Inspector (`Capture` | `Review` | `Export`), matte clay 3D mannequin stage with crisp ARRI viewfinder HUD, SMPTE timecode timeline with audio waveform & L/R foot-contact lanes, Braun-style 2-column 52 ARKit face channel meter, and instant **`View → Dark / Light / Windows 11 System Accent`** live theme switching.
+* **Windows 11 Fluent × Tally Console Native UI (PySide6 + OpenGL + Win32 DWM)** — Redesigned end-to-end from compiled W3C DTCG design tokens (`tokens/*.json` → `build/tokens.flat.json`) with **WCAG 2.2 AA** verified contrast, native Windows 11 DWM titlebar/border chrome, **official Lucide SVG icons** rendered via `QtSvg` (HiDPI, token-tinted, zero emoji), hairline-separated zero-clutter Inspector (`Capture` | `Review` | `Export`), matte clay 3D mannequin stage with crisp ARRI viewfinder HUD, SMPTE timecode timeline with audio waveform & L/R foot-contact lanes, Braun-style 2-column 52 ARKit face channel meter, and instant **`View → Dark / Light / Windows 11 System Accent`** live theme switching.
 * **Instant CPU Post-Processing Suite (<0.5s, Non-Destructive)** — 1-click **Zero-Penetration Floor Snap + Ankle Leveling + Anti-Snap Leg IK**, **Seamless Game Loop Builder**, **Left ↔ Right Animation Mirror**, **Root Origin & +Z Facing Re-Center**, and **Audio-Driven Lip-Sync Gap Filler** from `audio.wav`.
 * **Real-Time Live Link UDP Streaming -> Blender 5.3+** — Stream live 30 FPS 52-bone pose + 52 ARKit face weights directly into Blender 5.3's viewport over local UDP (`127.0.0.1:9765`) with optional live keyframe recording.
 * **Blender 5.3+ Add-on, Direct FBX / GLB & Side-by-Side MP4 Export** (`blender_addon/kinect_mocap_studio_blender.py`):
@@ -40,7 +40,7 @@ A native Windows desktop motion capture studio that combines **Xbox One Kinect v
 ## Quick Start
 
 ### Option 1: Windows Installer (`.exe`) — Recommended
-Download the latest **`KinectMocapStudio-Setup-v3.1.0-win64.exe`** (or portable `.zip`) from [**GitHub Releases**](https://github.com/kreativastudio-ba/KinectMocapStudio/releases/latest):
+Download the latest **`KinectMocapStudio-Setup-v3.1.1-win64.exe`** (or portable `.zip`) from [**GitHub Releases**](https://github.com/kreativastudio-ba/KinectMocapStudio/releases/latest):
 
 * Bundles the native **`KinectMocapStudio.exe`** launcher and **precompiled `kinect_bridge.dll`** — **no Visual Studio, CMake, Git, or system Python required**.
 * Automatically installs the isolated Python 3.12 + **RTX CUDA 13 (`cu130`)** AI runtime (`PyTorch` + `onnxruntime-gpu` + `MediaPipe` + `GVHMR`) and creates Desktop / Start Menu shortcuts + optional Blender 5.3+ add-on install.
@@ -59,7 +59,7 @@ Then double-click **`KinectMocapStudio.exe`** (or **`launch_studio.bat`**).
 To build the Windows `.exe` installer and portable `.zip` yourself (requires Inno Setup 6):
 
 ```powershell
-.\installer\build_release.ps1 -Version 3.1.0
+.\installer\build_release.ps1 -Version 3.1.1
 ```
 
 > AI model checkpoints (GVHMR, HMR2.0a, ViTPose-H, RTMW3D-x, MediaPipe Hand/Face) download automatically into `models/` on first solve.
