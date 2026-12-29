@@ -1,0 +1,153 @@
+{
+  "$schema": "no-slop-design/design-log v1",
+  "project": "KinectMocapStudio",
+  "created": "2026-12-29",
+  "brief": {
+    "memorable_thing": "An ARRI camera viewfinder fused with a native Windows 11 Fluent workstation — matte tungsten-charcoal layers, 1px hairline structure, custom 1.5px geometric vector icons, and a dominant 3D stage with one Signal Tally Amber-Vermilion accent.",
+    "attributes": ["Instrumented", "Calm", "Native"],
+    "anti_attributes": ["Gamified / neon-AI", "Cardocalypse / cluttered", "Web-template-in-Qt"],
+    "surface_mode": "operate",
+    "platforms": ["windows-11-desktop-pyside6-opengl"],
+    "register": "R1 — repeated daily pro mocap studio workstation where calm matte surfaces, precision telemetry, and speed beat decorative chrome",
+    "interaction": "I3 — live 3D Stage Viewport + scrubbable SMPTE timeline with waveform & foot-contact lanes driving GPU solve, instant CPU polish, and Blender 5.3 UDP Live Link"
+  },
+  "existing_system": {
+    "level": 1,
+    "source": "app/ui/theme.py (legacy v3.0.0 dark-cyan QSS — retired and replaced by W3C DTCG tokens)",
+    "notes": "Adopted Windows 11 Fluent 2 platform conventions (DWM native dark chrome, Segoe UI Variable, 4/6/8px radii, 3px left selection pill, optional system accent sync) backed by tokens/*.json."
+  },
+  "direction": {
+    "name": "Tally Console",
+    "approved": "2026-12-29",
+    "thesis": "Windows 11 Fluent 2 layered neutral geometry & optical type x ARRI/Teenage Engineering matte tungsten hardware & single Signal Tally Vermilion-Amber accent x DaVinci Resolve 3-mode stage clarity.",
+    "fonts": {
+      "display": "Segoe UI Variable Display",
+      "text": "Segoe UI Variable Text",
+      "mono": "Cascadia Mono"
+    },
+    "hue": 38,
+    "chroma_ceiling": "0.165 (light) / 0.145 (dark)",
+    "neutral_temperature": "warm",
+    "density": "compact",
+    "radius_scale": "0px / 4px / 6px / 8px / 999px",
+    "motion_posture": "functional-only",
+    "rejected": ["Daylight Metrology (light-first R2 — shipped as optional View -> Theme Light mode)"],
+    "register": "R1",
+    "anchor_type": "product",
+    "art_direction": {
+      "subject": "Live 3D OpenGL calibration stage, clay mannequin, RGB 1080p camera feed, and ToF depth feed",
+      "people": "Live capture performer in RGB/depth monitors",
+      "light": "studio",
+      "treatment": "matte-tungsten-neutral",
+      "ratios": ["16:9", "4:3"]
+    },
+    "techniques": [
+      "native-dwm-chrome",
+      "1px-hairline-structure",
+      "collapsible-drawers",
+      "custom-1.5px-vector-icons",
+      "smpte-tabular-telemetry",
+      "light-dark-and-win11-accent-runtime-switching"
+    ],
+    "interaction_depth": "I3",
+    "signature_interaction": "Live 3D Stage Viewport + SMPTE Timeline (waveform + foot contacts + trim handles) driving GPU Solve, 6 instant CPU Polish actions, and real-time UDP Live Link to Blender 5.3"
+  },
+  "references": [
+    {
+      "id": "R01",
+      "source": "Windows 11 Fluent 2 (fluent2.microsoft.design)",
+      "type": "platform-system",
+      "taken": "Layered Mica neutral steps, 3px left selection pill, 4/6/8px radii, Segoe UI Variable optical sizing",
+      "serves": "Native Windows 11 integration"
+    },
+    {
+      "id": "R02",
+      "source": "DaVinci Resolve (blackmagicdesign.com)",
+      "type": "pro-vfx",
+      "taken": "Clean 3-mode workflow separation (Capture / Review / Export) and grading-safe matte dark neutral backdrop",
+      "serves": "Zero clutter across workflow stages"
+    },
+    {
+      "id": "R03",
+      "source": "Blender 5.3 (blender.org)",
+      "type": "pro-3d",
+      "taken": "Hairline-separated collapsible inspector sections without nested card boxes",
+      "serves": "Familiarity with target pipeline"
+    },
+    {
+      "id": "R04",
+      "source": "ARRI Alexa 35 Viewfinder",
+      "type": "non-ui-cinema-hardware",
+      "taken": "Tally Red reserved strictly for live REC/broadcast; tabular viewfinder status readout on matte frame",
+      "serves": "Instrumented posture"
+    },
+    {
+      "id": "R05",
+      "source": "Teenage Engineering TP-7 / Field System",
+      "type": "non-ui-hardware",
+      "taken": "1.5px geometric transport iconography and single warm vermilion-amber accent on matte neutral body",
+      "serves": "Zero-emoji vector icon library & decided brand hue"
+    },
+    {
+      "id": "R06",
+      "source": "Braun / Dieter Rams studio instruments",
+      "type": "non-ui-industrial-design",
+      "taken": "Calibrated flat bar meters paired with right-aligned tabular numeric values and alignment-based separation",
+      "serves": "Face blendshape and health diagnostics"
+    }
+  ],
+  "research": {
+    "methods": ["baseline-ui-audit", "market-language-survey", "win11-platform-font-and-dwm-check"],
+    "top_jobs": [
+      "Record synced RGB + ToF depth + audio takes solo with room-readable countdown",
+      "Review GPU-solved 52-bone + 52-face takes and instantly fix floor skate/loops in <0.5s",
+      "Stream live or export lossless rigs cleanly into Blender 5.3 / RAGE"
+    ],
+    "insights_to_decisions": [
+      "Qt QPushButton ate literal '&' mnemonics -> auto-escape '&' to '&&' and simplify labels",
+      "Card-in-card nesting + neon cyan gradients created visual noise -> single hairline-divided inspectorPane + solid Tally primary CTA",
+      "Take list and health KPI tiles clipped horizontally -> elided 2-line Take rows without horizontal scroll + clean 2-col untruncated telemetry table",
+      "QOpenGLWidget translucent floor quad caused Qt6 FBO alpha wrap in Light mode -> glBlendFuncSeparate(SRC_ALPHA, ONE_MINUS_SRC_ALPHA, ZERO, ONE) + pure Qt transparent HUD overlay"
+    ]
+  },
+  "reviews": [
+    {
+      "date": "2026-12-29",
+      "grades": {
+        "gate_0_tokens_and_contrast": "PASS (188 base + 188 dark tokens, 0 hex literals in app/ui, WCAG 2.2 AA 100% pass)",
+        "gate_1_brief_and_direction": "A",
+        "gate_3_visual_hierarchy_and_layout": "A",
+        "gate_5_typography_and_color": "A",
+        "gate_6_components_and_states": "A",
+        "gate_10_accessibility": "A",
+        "gate_13_anti_slop_and_studio_test": "A",
+        "gate_14_studio_crit": "28/30"
+      },
+      "slop_grade": "A",
+      "fixed": [
+        "Pass 1 -> 2: Eliminated right-edge Inspector clipping via compact QComboBox sizing policy and wider 344px default inspector",
+        "Pass 1 -> 2: Removed stale focus border on inactive Capture tab (TabFocus policy + viewport initial focus + active tab icon tint)",
+        "Pass 1 -> 2: Switched FaceBlendshapeMonitor to airy 2-column layout (275px threshold + 354px split share)",
+        "Pass 1 -> 2: Added HiDPI token-tinted checkmark and combo chevron glyphs",
+        "Pass 2 -> 3: Separated pure OpenGL stage from native Qt transparent ARRI HUD overlay (_ViewportHudOverlay)",
+        "Pass 2 -> 3: Upgraded Windows 11 System Accent text.on-action to exact WCAG contrast maximizer (7.1:1 AAA on Win11 Blue)",
+        "Pass 3 -> 4: Fixed Light mode OpenGL FBO alpha wrap via glBlendFuncSeparate and widened timeline speed box for 1.0x"
+      ],
+      "open": []
+    }
+  ],
+  "anti_convergence": {
+    "$description": "Read at session start. The next unrelated project in this workspace must differ from the last on >= 2 axes.",
+    "previous_directions": ["Tally Console (dark warm-tungsten + vermilion-amber H=38 + Segoe UI Variable + R1 workstation)"],
+    "previous_registers": ["R1"]
+  },
+  "decisions": [
+    {
+      "date": "2026-12-29",
+      "decision": "Adopt W3C DTCG JSON tokens compiled to build/tokens.flat.json and loaded at runtime by DesignTokens",
+      "context": "PySide6 QSS, OpenGL Viewport3D, QPainter Timeline/Face meters, custom vector icons, and Win32 DWM chrome all need one synchronized source of truth.",
+      "alternatives": ["Hardcoded Python theme dict", "Qt Palette only"],
+      "consequences": "Zero hardcoded colors/dimensions across app/ui/, instant Dark/Light + Windows 11 System Accent switching, and automated WCAG/APCA gate verification."
+    }
+  ]
+}

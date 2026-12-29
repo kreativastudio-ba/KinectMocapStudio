@@ -1,0 +1,170 @@
+{
+  "$description": "Kinect Mocap Studio — Tally Console W3C DTCG Primitive Tokens. Warm tungsten-charcoal neutrals (H 52) + Signal Tally Amber-Vermilion brand scale (H 38) + hue-locked studio status scales. Never referenced directly by UI code.",
+  "color": {
+    "$type": "color",
+    "neutral": {
+      "$description": "Light-mode warm drafting neutrals tinted toward H 52 at very low chroma (0.004-0.011).",
+      "1":  { "$value": "oklch(0.985 0.004 52)" },
+      "2":  { "$value": "oklch(0.960 0.005 52)" },
+      "3":  { "$value": "oklch(0.930 0.006 52)" },
+      "4":  { "$value": "oklch(0.895 0.007 52)" },
+      "5":  { "$value": "oklch(0.855 0.008 52)" },
+      "6":  { "$value": "oklch(0.810 0.009 52)" },
+      "7":  { "$value": "oklch(0.735 0.010 52)" },
+      "8":  { "$value": "oklch(0.605 0.010 52)" },
+      "9":  { "$value": "oklch(0.515 0.010 52)" },
+      "10": { "$value": "oklch(0.470 0.010 52)" },
+      "11": { "$value": "oklch(0.425 0.010 52)" },
+      "12": { "$value": "oklch(0.210 0.010 52)" }
+    },
+    "neutral-dark": {
+      "$description": "Separate Windows 11 Fluent Mica-inspired tungsten-charcoal dark scale (H 52, never pure black #000, elevation via +0.03 L steps).",
+      "0":  { "$value": "oklch(0.155 0.005 52)" },
+      "1":  { "$value": "oklch(0.188 0.006 52)" },
+      "2":  { "$value": "oklch(0.218 0.007 52)" },
+      "3":  { "$value": "oklch(0.248 0.007 52)" },
+      "4":  { "$value": "oklch(0.278 0.008 52)" },
+      "5":  { "$value": "oklch(0.315 0.008 52)" },
+      "6":  { "$value": "oklch(0.355 0.008 52)" },
+      "7":  { "$value": "oklch(0.415 0.008 52)" },
+      "8":  { "$value": "oklch(0.505 0.008 52)" },
+      "9":  { "$value": "oklch(0.615 0.008 52)" },
+      "10": { "$value": "oklch(0.685 0.008 52)" },
+      "11": { "$value": "oklch(0.795 0.007 52)" },
+      "12": { "$value": "oklch(0.935 0.005 52)" }
+    },
+    "brand": {
+      "$description": "Signal Tally Amber-Vermilion (H 38, subtle warm drift to H 44 in lighter steps). Desaturated for dark-mode legibility.",
+      "1":  { "$value": "oklch(0.980 0.010 44)" },
+      "2":  { "$value": "oklch(0.955 0.022 43)" },
+      "3":  { "$value": "oklch(0.915 0.045 42)" },
+      "4":  { "$value": "oklch(0.865 0.075 41)" },
+      "5":  { "$value": "oklch(0.810 0.105 40)" },
+      "6":  { "$value": "oklch(0.825 0.115 41)" },
+      "7":  { "$value": "oklch(0.785 0.130 40)" },
+      "8":  { "$value": "oklch(0.745 0.140 39)" },
+      "9":  { "$value": "oklch(0.545 0.165 37)" },
+      "10": { "$value": "oklch(0.490 0.155 36)" },
+      "11": { "$value": "oklch(0.435 0.135 36)" },
+      "12": { "$value": "oklch(0.285 0.065 38)" }
+    },
+    "success": {
+      "$description": "Optical Sage-Green (H 150) — sensor online, planted feet, excellent health.",
+      "3":      { "$value": "oklch(0.940 0.035 150)" },
+      "3-dark": { "$value": "oklch(0.255 0.040 150)" },
+      "8":      { "$value": "oklch(0.785 0.120 150)" },
+      "9":      { "$value": "oklch(0.550 0.130 150)" },
+      "11":     { "$value": "oklch(0.390 0.105 150)" }
+    },
+    "warning": {
+      "$description": "Stage Ochre (H 78) — low-light 15 FPS exposure notice, needs polish.",
+      "3":      { "$value": "oklch(0.950 0.055 78)" },
+      "3-dark": { "$value": "oklch(0.270 0.048 76)" },
+      "8":      { "$value": "oklch(0.800 0.125 78)" },
+      "9":      { "$value": "oklch(0.680 0.140 76)" },
+      "11":     { "$value": "oklch(0.430 0.105 74)" }
+    },
+    "danger": {
+      "$description": "ARRI Tally Red (H 24) — reserved strictly for active REC, Live Stream, and errors.",
+      "3":      { "$value": "oklch(0.945 0.040 24)" },
+      "3-dark": { "$value": "oklch(0.265 0.060 24)" },
+      "8":      { "$value": "oklch(0.770 0.150 24)" },
+      "9":      { "$value": "oklch(0.535 0.185 24)" },
+      "10":     { "$value": "oklch(0.485 0.175 24)" },
+      "11":     { "$value": "oklch(0.415 0.150 24)" }
+    },
+    "info": {
+      "$description": "Instrument Slate-Blue (H 238) — secondary limb & neutral info coding.",
+      "3":      { "$value": "oklch(0.945 0.025 238)" },
+      "3-dark": { "$value": "oklch(0.255 0.038 238)" },
+      "8":      { "$value": "oklch(0.740 0.085 238)" },
+      "9":      { "$value": "oklch(0.535 0.115 238)" },
+      "11":     { "$value": "oklch(0.405 0.095 238)" }
+    },
+    "stage": {
+      "$description": "Calibrated matte 3D OpenGL stage mannequin and wire tones (zero neon).",
+      "clay-torso":   { "$value": "oklch(0.525 0.012 52)" },
+      "clay-head":    { "$value": "oklch(0.615 0.014 52)" },
+      "limb-left":    { "$value": "oklch(0.640 0.065 182)" },
+      "limb-right":   { "$value": "oklch(0.635 0.085 45)" },
+      "kinect-wire":  { "$value": "oklch(0.735 0.105 78)" }
+    },
+    "white": { "$value": "#ffffff" },
+    "black": { "$value": "#000000" }
+  },
+  "space": {
+    "$type": "dimension",
+    "$description": "Compact pro-workstation 4px spacing ladder tuned for R1 Utility density.",
+    "0":  { "$value": "0px" },
+    "1":  { "$value": "2px" },
+    "2":  { "$value": "4px" },
+    "3":  { "$value": "6px" },
+    "4":  { "$value": "8px" },
+    "5":  { "$value": "10px" },
+    "6":  { "$value": "12px" },
+    "7":  { "$value": "16px" },
+    "8":  { "$value": "20px" },
+    "9":  { "$value": "24px" },
+    "10": { "$value": "32px" }
+  },
+  "size": {
+    "$type": "dimension",
+    "control-sm":  { "$value": "26px" },
+    "control-md":  { "$value": "32px" },
+    "control-lg":  { "$value": "38px" },
+    "icon-sm":     { "$value": "14px" },
+    "icon-md":     { "$value": "16px" },
+    "icon-lg":     { "$value": "18px" },
+    "rail-left":   { "$value": "236px" },
+    "rail-right":  { "$value": "312px" },
+    "target-min":  { "$value": "28px" }
+  },
+  "radius": {
+    "$type": "dimension",
+    "$description": "Windows 11 Fluent 2 exact radius hierarchy (control 4px, menu/card 6px, pane 8px).",
+    "none":    { "$value": "0px" },
+    "control": { "$value": "4px" },
+    "card":    { "$value": "6px" },
+    "sheet":   { "$value": "8px" },
+    "pill":    { "$value": "999px" }
+  },
+  "border": {
+    "$type": "dimension",
+    "width-hairline": { "$value": "1px" },
+    "width-focus":    { "$value": "2px" },
+    "width-accent":   { "$value": "3px" }
+  },
+  "font": {
+    "family": {
+      "$type": "fontFamily",
+      "display": { "$value": ["Segoe UI Variable Display", "Segoe UI", "sans-serif"] },
+      "text":    { "$value": ["Segoe UI Variable Text", "Segoe UI", "sans-serif"] },
+      "mono":    { "$value": ["Cascadia Mono", "Consolas", "monospace"] }
+    },
+    "weight": {
+      "$type": "fontWeight",
+      "regular":  { "$value": 400 },
+      "semibold": { "$value": 600 },
+      "bold":     { "$value": 700 }
+    }
+  },
+  "duration": {
+    "$type": "duration",
+    "instant": { "$value": "80ms" },
+    "fast":    { "$value": "120ms" },
+    "base":    { "$value": "180ms" },
+    "slow":    { "$value": "240ms" }
+  },
+  "ease": {
+    "$type": "cubicBezier",
+    "standard":   { "$value": [0.2, 0.0, 0.0, 1.0] },
+    "decelerate": { "$value": [0.0, 0.0, 0.0, 1.0] },
+    "accelerate": { "$value": [0.3, 0.0, 1.0, 1.0] }
+  },
+  "opacity": {
+    "$type": "number",
+    "disabled": { "$value": 0.42 },
+    "overlay":  { "$value": 0.65 },
+    "subtle":   { "$value": 0.16 }
+  }
+}

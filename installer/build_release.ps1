@@ -5,7 +5,7 @@
 #   - dist\SHA256SUMS.txt
 
 param(
-    [string]$Version = "3.0.0"
+    [string]$Version = "3.1.0"
 )
 
 $ErrorActionPreference = "Stop"
@@ -43,12 +43,14 @@ if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 Write-Host "=== [4/4] Creating Portable Win64 .zip & SHA256SUMS.txt ===" -ForegroundColor Cyan
 $stage = "$Root\dist\_portable_stage\KinectMocapStudio"
 if (Test-Path "$Root\dist\_portable_stage") { Remove-Item -Recurse -Force "$Root\dist\_portable_stage" }
-New-Item -ItemType Directory -Force -Path "$stage\app\ui", "$stage\native\bin", "$stage\blender_addon", "$stage\assets", "$stage\installer", "$stage\takes", "$stage\models", "$stage\third_party" | Out-Null
+New-Item -ItemType Directory -Force -Path "$stage\app\ui", "$stage\build", "$stage\tokens", "$stage\native\bin", "$stage\blender_addon", "$stage\assets", "$stage\installer", "$stage\takes", "$stage\models", "$stage\third_party" | Out-Null
 
 Copy-Item "$Root\native\bin\KinectMocapStudio.exe" "$stage\" -Force
 Copy-Item "$Root\native\bin\kinect_bridge.dll" "$stage\native\bin\" -Force
 Copy-Item "$Root\app\*.py" "$stage\app\" -Force
 Copy-Item "$Root\app\ui\*.py" "$stage\app\ui\" -Force
+Copy-Item "$Root\build\tokens.flat.json" "$stage\build\" -Force
+Copy-Item "$Root\tokens\*.json" "$stage\tokens\" -Force
 Copy-Item "$Root\blender_addon\kinect_mocap_studio_blender.py" "$stage\blender_addon\" -Force
 Copy-Item "$Root\assets\kinect_mocap.ico", "$Root\assets\kinect_mocap.png" "$stage\assets\" -Force
 Copy-Item "$Root\installer\install_runtime.ps1" "$stage\installer\" -Force

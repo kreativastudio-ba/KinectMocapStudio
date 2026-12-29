@@ -1,0 +1,134 @@
+{
+  "$description": "Semantic tokens — Light mode (Daylight Drafting). Every UI role aliases a primitive.",
+  "color": {
+    "$type": "color",
+    "surface": {
+      "base":    { "$value": "{color.neutral.1}" },
+      "raised":  { "$value": "{color.white}" },
+      "sunken":  { "$value": "{color.neutral.2}" },
+      "overlay": { "$value": "{color.white}" },
+      "inverse": { "$value": "{color.neutral.12}" }
+    },
+    "text": {
+      "primary":        { "$value": "{color.neutral.12}" },
+      "secondary":      { "$value": "{color.neutral.11}" },
+      "tertiary":       { "$value": "{color.neutral.10}" },
+      "disabled":       { "$value": "{color.neutral.8}" },
+      "on-action":      { "$value": "{color.white}" },
+      "on-destructive": { "$value": "{color.white}" },
+      "on-inverse":     { "$value": "{color.neutral.1}" },
+      "link":           { "$value": "{color.brand.11}" },
+      "link-visited":   { "$value": "{color.brand.12}" }
+    },
+    "border": {
+      "subtle": { "$value": "{color.neutral.6}" },
+      "strong": { "$value": "{color.neutral.8}" },
+      "focus":  { "$value": "{color.brand.9}" }
+    },
+    "action": {
+      "primary":           { "$value": "{color.brand.9}" },
+      "primary-hover":     { "$value": "{color.brand.10}" },
+      "primary-pressed":   { "$value": "{color.brand.11}" },
+      "secondary":         { "$value": "{color.neutral.3}" },
+      "secondary-hover":   { "$value": "{color.neutral.4}" },
+      "secondary-pressed": { "$value": "{color.neutral.5}" },
+      "destructive":       { "$value": "{color.danger.9}" },
+      "destructive-hover": { "$value": "{color.danger.10}" }
+    },
+    "status": {
+      "success": {
+        "fill":    { "$value": "{color.success.9}" },
+        "surface": { "$value": "{color.success.3}" },
+        "text":    { "$value": "{color.success.11}" }
+      },
+      "warning": {
+        "fill":    { "$value": "{color.warning.9}" },
+        "surface": { "$value": "{color.warning.3}" },
+        "text":    { "$value": "{color.warning.11}" }
+      },
+      "danger": {
+        "fill":    { "$value": "{color.danger.9}" },
+        "surface": { "$value": "{color.danger.3}" },
+        "text":    { "$value": "{color.danger.11}" }
+      },
+      "info": {
+        "fill":    { "$value": "{color.info.9}" },
+        "surface": { "$value": "{color.info.3}" },
+        "text":    { "$value": "{color.info.11}" }
+      }
+    },
+    "focus":     { "$value": "{color.brand.9}" },
+    "selection": { "$value": "{color.brand.3}" },
+    "scrim":     { "$value": "oklch(0.2 0.008 52 / 0.55)" },
+    "skeleton":  { "$value": "{color.neutral.4}" }
+  },
+  "space": {
+    "$type": "dimension",
+    "inset": {
+      "xs": { "$value": "{space.2}" },
+      "sm": { "$value": "{space.4}" },
+      "md": { "$value": "{space.6}" },
+      "lg": { "$value": "{space.7}" }
+    },
+    "stack": {
+      "xs": { "$value": "{space.2}" },
+      "sm": { "$value": "{space.3}" },
+      "md": { "$value": "{space.4}" },
+      "lg": { "$value": "{space.6}" },
+      "xl": { "$value": "{space.7}" }
+    },
+    "inline": {
+      "xs": { "$value": "{space.2}" },
+      "sm": { "$value": "{space.3}" },
+      "md": { "$value": "{space.4}" }
+    }
+  },
+  "typography": {
+    "$type": "typography",
+    "h4": {
+      "$value": {
+        "fontFamily": "{font.family.display}",
+        "fontSize": "13px",
+        "fontWeight": "{font.weight.semibold}",
+        "lineHeight": 1.3,
+        "letterSpacing": "0px"
+      }
+    },
+    "body": {
+      "$value": {
+        "fontFamily": "{font.family.text}",
+        "fontSize": "12px",
+        "fontWeight": "{font.weight.regular}",
+        "lineHeight": 1.45,
+        "letterSpacing": "0px"
+      }
+    },
+    "label": {
+      "$value": {
+        "fontFamily": "{font.family.text}",
+        "fontSize": "12px",
+        "fontWeight": "{font.weight.semibold}",
+        "lineHeight": 1.3,
+        "letterSpacing": "0px"
+      }
+    },
+    "caption": {
+      "$value": {
+        "fontFamily": "{font.family.text}",
+        "fontSize": "11px",
+        "fontWeight": "{font.weight.regular}",
+        "lineHeight": 1.35,
+        "letterSpacing": "0px"
+      }
+    },
+    "code": {
+      "$value": {
+        "fontFamily": "{font.family.mono}",
+        "fontSize": "11px",
+        "fontWeight": "{font.weight.regular}",
+        "lineHeight": 1.35,
+        "letterSpacing": "0px"
+      }
+    }
+  }
+}

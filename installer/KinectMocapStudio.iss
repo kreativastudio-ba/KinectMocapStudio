@@ -3,7 +3,7 @@
 ; End users do NOT need Visual Studio, CMake, Git, or system Python.
 
 #ifndef MyAppVersion
-  #define MyAppVersion "3.0.0"
+  #define MyAppVersion "3.1.0"
 #endif
 
 #define MyAppName "Kinect Mocap Studio"
@@ -56,9 +56,11 @@ Name: "{app}\native\bin"
 Source: "..\native\bin\KinectMocapStudio.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\native\bin\kinect_bridge.dll"; DestDir: "{app}\native\bin"; Flags: ignoreversion
 
-; Studio Python Application
+; Studio Python Application & Compiled W3C DTCG Design Tokens
 Source: "..\app\*.py"; DestDir: "{app}\app"; Flags: ignoreversion
 Source: "..\app\ui\*.py"; DestDir: "{app}\app\ui"; Flags: ignoreversion
+Source: "..\build\tokens.flat.json"; DestDir: "{app}\build"; Flags: ignoreversion
+Source: "..\tokens\*.json"; DestDir: "{app}\tokens"; Flags: ignoreversion
 
 ; Blender 5.3+ Add-on
 Source: "..\blender_addon\kinect_mocap_studio_blender.py"; DestDir: "{app}\blender_addon"; Flags: ignoreversion

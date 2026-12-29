@@ -6,7 +6,7 @@ import json
 from typing import Optional, Tuple
 import urllib.request
 
-APP_VERSION = "3.0.0"
+APP_VERSION = "3.1.0"
 GITHUB_REPO = "kreativastudio-ba/KinectMocapStudio"
 RELEASES_API_URL = f"https://api.github.com/repos/{GITHUB_REPO}/releases/latest"
 RELEASES_WEB_URL = f"https://github.com/{GITHUB_REPO}/releases/latest"

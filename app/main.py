@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import os
 from pathlib import Path
 import sys
 
@@ -21,7 +20,8 @@ from PySide6.QtGui import QIcon, QSurfaceFormat
 from PySide6.QtWidgets import QApplication
 
 from app.ui.main_window import MocapStudioWindow
-from app.ui.theme import STUDIO_QSS
+from app.ui.theme import build_studio_qss
+from app.ui.tokens import DesignTokens
 
 
 def main() -> int:
@@ -49,9 +49,11 @@ def main() -> int:
     icon_path = PROJECT_ROOT / "assets" / "kinect_mocap.ico"
     if icon_path.exists():
         app.setWindowIcon(QIcon(str(icon_path)))
-    app.setStyleSheet(STUDIO_QSS)
 
-    win = MocapStudioWindow(PROJECT_ROOT)
+    tokens = DesignTokens(PROJECT_ROOT, mode="dark", use_windows_accent=False)
+    app.setStyleSheet(build_studio_qss(tokens))
+
+    win = MocapStudioWindow(PROJECT_ROOT, tokens=tokens)
     win.show()
     return app.exec()
 

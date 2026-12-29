@@ -1,12 +1,12 @@
-"""Interactive Studio Timeline Scrubber with Trim In/Out & Foot-Contact Strip."""
+"""Token-Driven SMPTE Studio Timeline Scrubber with Audio Waveform & Foot-Contact Lanes."""
 
 from __future__ import annotations
 
 from typing import Optional
 import numpy as np
 
-from PySide6.QtCore import Qt, Signal
-from PySide6.QtGui import QColor, QFont, QMouseEvent, QPainter, QPen
+from PySide6.QtCore import QSize, Qt, Signal
+from PySide6.QtGui import QFont, QMouseEvent, QPainter, QPen
 from PySide6.QtWidgets import (
     QComboBox,
     QHBoxLayout,
@@ -16,24 +16,32 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from app.ui.icons import studio_icon
+from app.ui.tokens import DesignTokens
+
 
 class ScrubberTrack(QWidget):
-    """Custom-painted high-precision timeline track with trim range & foot contact bars."""
+    """Precision scrub track displaying trim bounds, audio waveform envelope, and L/R foot contacts."""
 
     frame_changed = Signal(int)
     trim_changed = Signal(int, int)
 
-    def __init__(self, parent=None):
+    def __init__(self, tokens: DesignTokens, parent=None):
         super().__init__(parent)
+        self.tokens = tokens
         self.setMinimumHeight(44)
         self.setMouseTracking(True)
         self._frame_count = 1
         self._current_frame = 0
         self._trim_in = 0
         self._trim_out = 0
-        self._foot_contacts: Optional[np.ndarray] = None  # (N, 2)
-        self._audio_waveform: Optional[np.ndarray] = None # (B,) float32 [0..1]
-        self._drag_mode: Optional[str] = None  # 'head' | 'in' | 'out'
+        self._foot_contacts: Optional[np.ndarray] = None
+        self._audio_waveform: Optional[np.ndarray] = None
+        self._drag_mode: Optional[str] = None
+
+    def set_tokens(self, tokens: DesignTokens) -> None:
+        self.tokens = tokens
+        self.update()
 
     def set_range(self, frame_count: int, trim_in: int = 0, trim_out: Optional[int] = None) -> None:
         self._frame_count = max(1, int(frame_count))
@@ -72,14 +80,14 @@ class ScrubberTrack(QWidget):
         self.update()
 
     def _frame_to_x(self, f: int) -> float:
-        pad = 12.0
+        pad = 10.0
         usable = max(1.0, self.width() - 2.0 * pad)
         if self._frame_count <= 1:
             return pad
         return pad + (f / (self._frame_count - 1)) * usable
 
     def _x_to_frame(self, x: float) -> int:
-        pad = 12.0
+        pad = 10.0
         usable = max(1.0, self.width() - 2.0 * pad)
         frac = np.clip((x - pad) / usable, 0.0, 1.0)
         return int(round(frac * (self._frame_count - 1)))
@@ -90,9 +98,9 @@ class ScrubberTrack(QWidget):
         x = float(event.position().x())
         x_in = self._frame_to_x(self._trim_in)
         x_out = self._frame_to_x(self._trim_out)
-        if abs(x - x_in) < 8 and event.position().y() < 22:
+        if abs(x - x_in) < 8 and event.position().y() < 24:
             self._drag_mode = "in"
-        elif abs(x - x_out) < 8 and event.position().y() < 22:
+        elif abs(x - x_out) < 8 and event.position().y() < 24:
             self._drag_mode = "out"
         else:
             self._drag_mode = "head"
@@ -126,93 +134,98 @@ class ScrubberTrack(QWidget):
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
         w, h = self.width(), self.height()
-        p.fillRect(0, 0, w, h, QColor("#0e1116"))
+        t = self.tokens
 
-        pad = 12
-        track_y = 14
-        track_h = 14
+        p.fillRect(0, 0, w, h, t.qcolor("timeline.well"))
+
+        pad = 10
+        track_y = 12
+        track_h = 16
         p.setPen(Qt.NoPen)
-        p.setBrush(QColor("#1c222d"))
-        p.drawRoundedRect(pad, track_y, max(4, w - 2 * pad), track_h, 4, 4)
+        p.setBrush(t.qcolor("timeline.track"))
+        p.drawRoundedRect(pad, track_y, max(4, w - 2 * pad), track_h, 3, 3)
 
-        # Active trim highlight
+        # Active trim region
         x_in = self._frame_to_x(self._trim_in)
         x_out = self._frame_to_x(self._trim_out)
-        p.setBrush(QColor("#144c66"))
-        p.drawRoundedRect(int(x_in), track_y, max(2, int(x_out - x_in)), track_h, 3, 3)
+        p.setBrush(t.qcolor("timeline.trim-range"))
+        p.drawRoundedRect(int(x_in), track_y, max(2, int(x_out - x_in)), track_h, 2, 2)
 
-        # Synchronized audio waveform envelope inside the scrubber track
+        # Audio waveform inside trim bar
         if self._audio_waveform is not None and len(self._audio_waveform) > 2:
             env = self._audio_waveform
             n_b = len(env)
             usable = max(1.0, w - 2.0 * pad)
             cy = track_y + track_h * 0.5
-            p.setPen(QPen(QColor(251, 191, 36, 170), 1))
+            p.setPen(QPen(t.qcolor("timeline.waveform", 175), 1))
             for i in range(n_b):
-                amp = float(env[i]) * (track_h * 0.48)
+                amp = float(env[i]) * (track_h * 0.45)
                 if amp < 0.5:
                     continue
                 xb = int(pad + (i / max(1, n_b - 1)) * usable)
                 p.drawLine(xb, int(cy - amp), xb, int(cy + amp))
 
-        # Foot contact bars (Left = cyan-green, Right = emerald; works across resampled FPS too!)
+        # Calibrated Left / Right Foot Contact lanes below track
         if self._foot_contacts is not None and len(self._foot_contacts) > 1 and self._frame_count > 1:
             fc = self._foot_contacts
             n_fc = len(fc)
             usable = max(1.0, w - 2.0 * pad)
             px_step = max(1, int(usable / self._frame_count) + 1)
-            for t in range(self._frame_count):
-                fci = min(n_fc - 1, int(round(t * (n_fc - 1) / max(1, self._frame_count - 1))))
-                x = int(self._frame_to_x(t))
+            c_fl = t.qcolor("timeline.foot-left", 210)
+            c_fr = t.qcolor("timeline.foot-right", 210)
+            for idx_t in range(self._frame_count):
+                fci = min(n_fc - 1, int(round(idx_t * (n_fc - 1) / max(1, self._frame_count - 1))))
+                x = int(self._frame_to_x(idx_t))
                 if fc[fci, 0] > 0.3:
-                    p.fillRect(x, track_y + track_h + 3, px_step, 4, QColor("#22d3ee"))
+                    p.fillRect(x, track_y + track_h + 3, px_step, 3, c_fl)
                 if fc[fci, 1] > 0.3:
-                    p.fillRect(x, track_y + track_h + 8, px_step, 4, QColor("#34d399"))
+                    p.fillRect(x, track_y + track_h + 7, px_step, 3, c_fr)
 
-        # Trim In / Out handles
-        p.setPen(QPen(QColor("#fbbf24"), 2))
-        p.drawLine(int(x_in), 5, int(x_in), track_y + track_h)
-        p.drawLine(int(x_out), 5, int(x_out), track_y + track_h)
-
-        # Frame tick marks
-        p.setPen(QColor("#485366"))
-        p.setFont(QFont("Consolas", 8))
-        n_ticks = min(10, max(2, self._frame_count))
+        # Ruler ticks
+        p.setPen(t.qcolor("color.border.strong"))
+        n_ticks = min(12, max(2, self._frame_count))
         for i in range(n_ticks + 1):
             f = int(round(i * (self._frame_count - 1) / n_ticks))
             x = int(self._frame_to_x(f))
-            p.drawLine(x, 0, x, 5)
+            p.drawLine(x, 2, x, 7)
+
+        # Trim In / Out crisp bracket markers
+        p.setPen(QPen(t.qcolor("timeline.trim-mark"), 2))
+        p.drawLine(int(x_in), 6, int(x_in), track_y + track_h)
+        p.drawLine(int(x_out), 6, int(x_out), track_y + track_h)
 
         # Playhead needle
         xh = int(self._frame_to_x(self._current_frame))
-        p.setPen(QPen(QColor("#00e0ff"), 2))
+        ph_col = t.qcolor("timeline.playhead")
+        p.setPen(QPen(ph_col, 2))
         p.drawLine(xh, 2, xh, h - 2)
-        p.setBrush(QColor("#00e0ff"))
+        p.setBrush(ph_col)
         p.setPen(Qt.NoPen)
-        p.drawEllipse(xh - 5, track_y + 2, 10, 10)
+        p.drawRoundedRect(xh - 4, track_y + 3, 8, 10, 2, 2)
         p.end()
 
 
 class TimelineWidget(QWidget):
-    """Complete bottom transport + timeline bar."""
+    """Complete bottom SMPTE transport bar using custom 1.5px vector icons."""
 
     play_toggled = Signal(bool)
     frame_changed = Signal(int)
     trim_changed = Signal(int, int)
     speed_changed = Signal(float)
 
-    def __init__(self, parent=None):
+    def __init__(self, tokens: DesignTokens, parent=None):
         super().__init__(parent)
+        self.tokens = tokens
         self._playing = False
         self._fps = 30.0
         self._frame_count = 1
         self._current_frame = 0
 
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(8, 4, 8, 6)
-        layout.setSpacing(4)
+        layout.setContentsMargins(10, 6, 10, 6)
+        layout.setSpacing(6)
 
-        self.track = ScrubberTrack()
+        self.track = ScrubberTrack(tokens)
         self.track.frame_changed.connect(self._on_track_frame)
         self.track.trim_changed.connect(self._on_track_trim)
         layout.addWidget(self.track)
@@ -220,14 +233,25 @@ class TimelineWidget(QWidget):
         ctrl = QHBoxLayout()
         ctrl.setSpacing(6)
 
-        self.btn_start = QPushButton("⏮")
-        self.btn_prev = QPushButton("◀")
-        self.btn_play = QPushButton("▶ Play")
-        self.btn_next = QPushButton("▶|")
-        self.btn_end = QPushButton("⏭")
+        self.btn_start = QPushButton()
+        self.btn_prev = QPushButton()
+        self.btn_play = QPushButton("Play")
+        self.btn_next = QPushButton()
+        self.btn_end = QPushButton()
+
+        self.btn_start.setToolTip("Jump to trim in")
+        self.btn_prev.setToolTip("Previous frame [Left]")
+        self.btn_play.setToolTip("Play / Pause [Space]")
+        self.btn_next.setToolTip("Next frame [Right]")
+        self.btn_end.setToolTip("Jump to trim out")
+
         for b in (self.btn_start, self.btn_prev, self.btn_next, self.btn_end):
-            b.setFixedWidth(34)
-        self.btn_play.setFixedWidth(78)
+            b.setObjectName("ghostBtn")
+            b.setFixedSize(30, 28)
+            b.setIconSize(QSize(14, 14))
+        self.btn_play.setFixedHeight(28)
+        self.btn_play.setMinimumWidth(76)
+        self.btn_play.setIconSize(QSize(14, 14))
 
         self.btn_start.clicked.connect(lambda: self.seek(self.track.trim_in))
         self.btn_prev.clicked.connect(lambda: self.seek(self._current_frame - 1))
@@ -238,36 +262,57 @@ class TimelineWidget(QWidget):
         self.combo_speed = QComboBox()
         self.combo_speed.addItems(["0.25x", "0.5x", "1.0x", "1.5x"])
         self.combo_speed.setCurrentText("1.0x")
-        self.combo_speed.setFixedWidth(68)
+        self.combo_speed.setFixedWidth(78)
         self.combo_speed.currentTextChanged.connect(
             lambda txt: self.speed_changed.emit(float(txt.replace("x", "")))
         )
 
-        self.btn_in = QPushButton("Set In [I]")
-        self.btn_out = QPushButton("Set Out [O]")
-        self.btn_reset_trim = QPushButton("Full")
+        self.btn_in = QPushButton("Set in")
+        self.btn_out = QPushButton("Set out")
+        self.btn_reset_trim = QPushButton("Full range")
+        self.btn_in.setToolTip("Mark trim in [I]")
+        self.btn_out.setToolTip("Mark trim out [O]")
+        for b in (self.btn_in, self.btn_out, self.btn_reset_trim):
+            b.setObjectName("ghostBtn")
+            b.setFixedHeight(28)
+
         self.btn_in.clicked.connect(lambda: self.track.set_trim(self._current_frame, self.track.trim_out))
         self.btn_out.clicked.connect(lambda: self.track.set_trim(self.track.trim_in, self._current_frame))
         self.btn_reset_trim.clicked.connect(lambda: self.track.set_trim(0, self._frame_count - 1))
 
-        self.lbl_timecode = QLabel("Frame 0 / 0  |  00:00.00  |  Trim: 0–0")
-        self.lbl_timecode.setStyleSheet("font-family: Consolas; color: #9fc4dc; font-weight: 600;")
+        self.lbl_timecode = QLabel("00:00:00   F0000 / 0000   Trim 0–0")
+        self.lbl_timecode.setObjectName("monoValue")
 
         ctrl.addWidget(self.btn_start)
         ctrl.addWidget(self.btn_prev)
         ctrl.addWidget(self.btn_play)
         ctrl.addWidget(self.btn_next)
         ctrl.addWidget(self.btn_end)
-        ctrl.addSpacing(8)
-        ctrl.addWidget(QLabel("Speed:"))
+        ctrl.addSpacing(6)
         ctrl.addWidget(self.combo_speed)
-        ctrl.addSpacing(10)
+        ctrl.addSpacing(8)
         ctrl.addWidget(self.btn_in)
         ctrl.addWidget(self.btn_out)
         ctrl.addWidget(self.btn_reset_trim)
         ctrl.addStretch(1)
         ctrl.addWidget(self.lbl_timecode)
         layout.addLayout(ctrl)
+
+        self._refresh_icons()
+
+    def set_tokens(self, tokens: DesignTokens) -> None:
+        self.tokens = tokens
+        self.track.set_tokens(tokens)
+        self._refresh_icons()
+
+    def _refresh_icons(self) -> None:
+        fg1 = self.tokens.qcolor("color.text.primary")
+        fg2 = self.tokens.qcolor("color.text.secondary")
+        self.btn_start.setIcon(studio_icon("skip_start", fg2, 14))
+        self.btn_prev.setIcon(studio_icon("step_prev", fg2, 14))
+        self.btn_next.setIcon(studio_icon("step_next", fg2, 14))
+        self.btn_end.setIcon(studio_icon("skip_end", fg2, 14))
+        self.btn_play.setIcon(studio_icon("pause" if self._playing else "play", fg1, 14))
 
     def configure(
         self,
@@ -289,7 +334,8 @@ class TimelineWidget(QWidget):
 
     def set_playing(self, playing: bool) -> None:
         self._playing = bool(playing)
-        self.btn_play.setText("⏸ Pause" if self._playing else "▶ Play")
+        self.btn_play.setText("Pause" if self._playing else "Play")
+        self._refresh_icons()
 
     def toggle_play(self) -> None:
         self.set_playing(not self._playing)
@@ -318,11 +364,13 @@ class TimelineWidget(QWidget):
         self.trim_changed.emit(t_in, t_out)
 
     def _refresh_label(self) -> None:
-        sec = self._current_frame / self._fps
-        mins = int(sec // 60)
-        rem = sec - mins * 60
+        # True SMPTE-style MM:SS:FF readout + frame counter
+        fps_i = max(1, int(round(self._fps)))
+        total_sec = self._current_frame // fps_i
+        ff = self._current_frame % fps_i
+        mm = total_sec // 60
+        ss = total_sec % 60
         self.lbl_timecode.setText(
-            f"Frame {self._current_frame:04d} / {max(0, self._frame_count - 1):04d}  |  "
-            f"{mins:02d}:{rem:05.2f} ({self._fps:.1f} fps)  |  "
-            f"Trim: {self.track.trim_in}–{self.track.trim_out}"
+            f"{mm:02d}:{ss:02d}:{ff:02d}   F{self._current_frame:04d}/{max(0, self._frame_count - 1):04d}"
+            f"   {self._fps:.0f} fps   Trim {self.track.trim_in}–{self.track.trim_out}"
         )

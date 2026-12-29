@@ -1,0 +1,65 @@
+{
+  "$description": "Semantic tokens — Dark mode (Tally Console, default). Separate calibrated tungsten-charcoal palette; elevation via lightness steps, never pure black.",
+  "color": {
+    "$type": "color",
+    "surface": {
+      "base":    { "$value": "{color.neutral-dark.1}" },
+      "raised":  { "$value": "{color.neutral-dark.2}" },
+      "sunken":  { "$value": "{color.neutral-dark.0}" },
+      "overlay": { "$value": "{color.neutral-dark.3}" },
+      "inverse": { "$value": "{color.neutral-dark.12}" }
+    },
+    "text": {
+      "primary":        { "$value": "{color.neutral-dark.12}" },
+      "secondary":      { "$value": "{color.neutral-dark.11}" },
+      "tertiary":       { "$value": "{color.neutral-dark.10}" },
+      "disabled":       { "$value": "{color.neutral-dark.8}" },
+      "on-action":      { "$value": "{color.neutral-dark.0}" },
+      "on-destructive": { "$value": "{color.white}" },
+      "on-inverse":     { "$value": "{color.neutral-dark.1}" },
+      "link":           { "$value": "{color.brand.6}" },
+      "link-visited":   { "$value": "{color.brand.7}" }
+    },
+    "border": {
+      "subtle": { "$value": "{color.neutral-dark.5}" },
+      "strong": { "$value": "{color.neutral-dark.8}" },
+      "focus":  { "$value": "{color.brand.8}" }
+    },
+    "action": {
+      "primary":           { "$value": "{color.brand.8}" },
+      "primary-hover":     { "$value": "{color.brand.7}" },
+      "primary-pressed":   { "$value": "{color.brand.6}" },
+      "secondary":         { "$value": "{color.neutral-dark.3}" },
+      "secondary-hover":   { "$value": "{color.neutral-dark.4}" },
+      "secondary-pressed": { "$value": "{color.neutral-dark.5}" },
+      "destructive":       { "$value": "{color.danger.9}" },
+      "destructive-hover": { "$value": "{color.danger.10}" }
+    },
+    "status": {
+      "success": {
+        "fill":    { "$value": "{color.success.8}" },
+        "surface": { "$value": "{color.success.3-dark}" },
+        "text":    { "$value": "{color.success.8}" }
+      },
+      "warning": {
+        "fill":    { "$value": "{color.warning.8}" },
+        "surface": { "$value": "{color.warning.3-dark}" },
+        "text":    { "$value": "{color.warning.8}" }
+      },
+      "danger": {
+        "fill":    { "$value": "{color.danger.9}" },
+        "surface": { "$value": "{color.danger.3-dark}" },
+        "text":    { "$value": "{color.danger.8}" }
+      },
+      "info": {
+        "fill":    { "$value": "{color.info.8}" },
+        "surface": { "$value": "{color.info.3-dark}" },
+        "text":    { "$value": "{color.info.8}" }
+      }
+    },
+    "focus":     { "$value": "{color.brand.8}" },
+    "selection": { "$value": "{color.neutral-dark.4}" },
+    "scrim":     { "$value": "oklch(0.08 0.005 52 / 0.65)" },
+    "skeleton":  { "$value": "{color.neutral-dark.4}" }
+  }
+}

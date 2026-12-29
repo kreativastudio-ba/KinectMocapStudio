@@ -1,0 +1,33 @@
+{
+  "$description": "Component-level tokens for the 3D Stage Viewport, SMPTE Timeline, Face Meters, and Fluent Controls.",
+  "stage": {
+    "$type": "color",
+    "bg":          { "$value": "{color.surface.sunken}" },
+    "grid-minor":  { "$value": "{color.border.subtle}" },
+    "grid-major":  { "$value": "{color.border.strong}" },
+    "clay-torso":  { "$value": "{color.stage.clay-torso}" },
+    "clay-head":   { "$value": "{color.stage.clay-head}" },
+    "limb-left":   { "$value": "{color.stage.limb-left}" },
+    "limb-right":  { "$value": "{color.stage.limb-right}" },
+    "kinect-wire": { "$value": "{color.stage.kinect-wire}" },
+    "foot-ring":   { "$value": "{color.status.success.fill}" },
+    "visor":       { "$value": "{color.action.primary}" }
+  },
+  "timeline": {
+    "$type": "color",
+    "well":       { "$value": "{color.surface.sunken}" },
+    "track":      { "$value": "{color.action.secondary}" },
+    "trim-range": { "$value": "{color.selection}" },
+    "trim-mark":  { "$value": "{color.action.primary}" },
+    "playhead":   { "$value": "{color.action.primary}" },
+    "waveform":   { "$value": "{color.status.warning.fill}" },
+    "foot-left":  { "$value": "{color.stage.limb-left}" },
+    "foot-right": { "$value": "{color.status.success.fill}" }
+  },
+  "meter": {
+    "$type": "color",
+    "track": { "$value": "{color.action.secondary}" },
+    "fill":  { "$value": "{color.action.primary}" },
+    "peak":  { "$value": "{color.status.success.fill}" }
+  }
+}

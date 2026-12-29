@@ -270,15 +270,17 @@ print(f"BLENDER_53_VERIFIED: bones={{count}}, root_travel={{(r30-r1).length:.3f}
 
 
 def test_qt_native_ui_smoke(tmp_dir: Path):
-    print("[6/6] Smoke-testing native PySide6 + OpenGL Studio Window...")
+    print("[6/6] Smoke-testing native PySide6 + OpenGL Studio Window (DTCG Token UI)...")
     from PySide6.QtCore import QTimer
     from PySide6.QtWidgets import QApplication
     from app.ui.main_window import MocapStudioWindow
-    from app.ui.theme import STUDIO_QSS
+    from app.ui.theme import build_studio_qss
+    from app.ui.tokens import DesignTokens
 
     app = QApplication.instance() or QApplication([])
-    app.setStyleSheet(STUDIO_QSS)
-    win = MocapStudioWindow(ROOT)
+    tokens = DesignTokens(ROOT, mode="dark", use_windows_accent=False)
+    app.setStyleSheet(build_studio_qss(tokens))
+    win = MocapStudioWindow(ROOT, tokens=tokens)
     # Point at temp demo take for review smoke test
     demo_dirs = list(tmp_dir.glob("demo_cinematic_*"))
     if demo_dirs:
