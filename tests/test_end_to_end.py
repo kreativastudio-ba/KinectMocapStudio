@@ -274,10 +274,12 @@ def test_qt_native_ui_smoke(tmp_dir: Path):
     from PySide6.QtCore import QTimer
     from PySide6.QtWidgets import QApplication
     from app.ui.main_window import MocapStudioWindow
+    from app.ui.style import StudioProxyStyle
     from app.ui.theme import build_studio_qss
     from app.ui.tokens import DesignTokens
 
     app = QApplication.instance() or QApplication([])
+    app.setStyle(StudioProxyStyle())
     tokens = DesignTokens(ROOT, mode="dark", use_windows_accent=False)
     app.setStyleSheet(build_studio_qss(tokens))
     win = MocapStudioWindow(ROOT, tokens=tokens)

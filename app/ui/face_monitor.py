@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import Dict, List, Optional, Tuple
 import numpy as np
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QRect, Qt
 from PySide6.QtGui import QFont, QPainter
 from PySide6.QtWidgets import QWidget
 
@@ -66,27 +66,33 @@ class FaceBlendshapeMonitor(QWidget):
 
         p.fillRect(0, 0, w, h, t.qcolor("color.surface.sunken"))
 
-        # Clean sentence-case header bar matching VideoMonitorWidget height
-        hdr_h = 24
+        # Exact 26px header matching VideoMonitorWidget height, font, padding & hairline
+        hdr_h = 26
         p.fillRect(0, 0, w, hdr_h, t.qcolor("color.surface.raised"))
         p.setPen(t.qcolor("color.border.subtle"))
-        p.drawLine(0, hdr_h, w, hdr_h)
+        p.drawLine(0, hdr_h - 1, w, hdr_h - 1)
 
-        p.setFont(QFont(t.font_primary("display"), 8, QFont.DemiBold))
+        f_hdr = QFont(t.font_primary("display"))
+        f_hdr.setPixelSize(11)
+        f_hdr.setWeight(QFont.DemiBold)
+        p.setFont(f_hdr)
         p.setPen(t.qcolor("color.text.secondary"))
         status_txt = "Face channels (52 ARKit active)" if self._valid else "Face channels (no face detected)"
-        p.drawText(10, 16, status_txt)
+        p.drawText(QRect(12, 0, max(0, w - 24), hdr_h), Qt.AlignLeft | Qt.AlignVCenter, status_txt)
 
-        cols = 2 if w >= 275 else 1
+        cols = 2 if w >= 295 else 1
         rows = (len(KEY_DISPLAY_CHANNELS) + cols - 1) // cols
-        top = hdr_h + 7
-        usable_h = max(12, h - top - 7)
+        margin_x = 12
+        top = hdr_h + 8
+        usable_h = max(12, h - top - 8)
         row_h = usable_h / max(rows, 1)
-        col_gap = 14
-        col_w = (w - 20 - (cols - 1) * col_gap) / cols
+        col_gap = 18
+        col_w = (w - 2 * margin_x - (cols - 1) * col_gap) / cols
 
-        font_lbl = QFont(t.font_primary("text"), 8)
-        font_num = QFont(t.font_primary("mono"), 8)
+        font_lbl = QFont(t.font_primary("text"))
+        font_lbl.setPixelSize(11)
+        font_num = QFont(t.font_primary("mono"))
+        font_num.setPixelSize(10)
         c_lbl = t.qcolor("color.text.secondary")
         c_num = t.qcolor("color.text.tertiary")
         c_trk = t.qcolor("meter.track")
@@ -96,20 +102,20 @@ class FaceBlendshapeMonitor(QWidget):
         for idx, (ch_key, label) in enumerate(KEY_DISPLAY_CHANNELS):
             c = idx // rows
             r = idx % rows
-            x0 = 10 + c * (col_w + col_gap)
+            x0 = margin_x + c * (col_w + col_gap)
             y0 = top + r * row_h
 
             val = float(np.clip(self._values[_NAME_TO_IDX[ch_key]], 0.0, 1.0)) if self._valid else 0.0
-            lbl_w = 64 if cols == 2 else 74
-            num_w = 28
-            bar_x = x0 + lbl_w + 4
-            bar_w = max(22.0, col_w - lbl_w - num_w - 8)
+            lbl_w = 72 if cols == 2 else 80
+            num_w = 30
+            bar_x = x0 + lbl_w + 6
+            bar_w = max(20.0, col_w - lbl_w - num_w - 14)
             bar_h = max(4.0, min(6.0, row_h - 8))
             bar_y = y0 + (row_h - bar_h) * 0.5
 
             p.setFont(font_lbl)
             p.setPen(c_lbl)
-            p.drawText(int(x0), int(y0 + row_h * 0.72), label)
+            p.drawText(QRect(int(x0), int(y0), lbl_w, int(row_h)), Qt.AlignLeft | Qt.AlignVCenter, label)
 
             p.setPen(Qt.NoPen)
             p.setBrush(c_trk)
@@ -122,6 +128,10 @@ class FaceBlendshapeMonitor(QWidget):
 
             p.setFont(font_num)
             p.setPen(c_num)
-            p.drawText(int(bar_x + bar_w + 6), int(y0 + row_h * 0.72), f"{val:.2f}")
+            p.drawText(
+                QRect(int(bar_x + bar_w + 6), int(y0), num_w, int(row_h)),
+                Qt.AlignRight | Qt.AlignVCenter,
+                f"{val:.2f}",
+            )
 
         p.end()

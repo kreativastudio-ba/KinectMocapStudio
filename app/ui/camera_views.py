@@ -125,6 +125,8 @@ class VideoMonitorWidget(QWidget):
         lay.setSpacing(0)
 
         self.lbl_title = QLabel(title)
+        self.lbl_title.setFixedHeight(26)
+        self.lbl_title.setAlignment(Qt.AlignLeft | Qt.AlignVCenter)
         self.lbl_img = QLabel("No signal")
         self.lbl_img.setAlignment(Qt.AlignCenter)
         self.lbl_img.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Ignored)
@@ -144,7 +146,7 @@ class VideoMonitorWidget(QWidget):
             f"background-color: {t.hex('color.surface.raised')}; "
             f"color: {t.hex('color.text.secondary')}; "
             f"font-family: {t.font_css('display')}; font-weight: 600; font-size: 11px; "
-            f"padding: 4px 10px; border-bottom: 1px solid {t.hex('color.border.subtle')};"
+            f"padding: 0px 12px; border-bottom: 1px solid {t.hex('color.border.subtle')};"
         )
         self.lbl_img.setStyleSheet(
             f"background-color: {t.hex('color.surface.sunken')}; "

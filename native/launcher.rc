@@ -3,8 +3,8 @@
 IDI_APP_ICON ICON "../assets/kinect_mocap.ico"
 
 VS_VERSION_INFO VERSIONINFO
- FILEVERSION 3,1,1,0
- PRODUCTVERSION 3,1,1,0
+ FILEVERSION 3,1,2,0
+ PRODUCTVERSION 3,1,2,0
  FILEFLAGSMASK 0x3fL
  FILEFLAGS 0x0L
  FILEOS VOS_NT_WINDOWS32
@@ -17,11 +17,11 @@ BEGIN
         BEGIN
             VALUE "CompanyName", "Kreativa Studio"
             VALUE "FileDescription", "Kinect Mocap Studio v3.1 (Kinect v2 + RTX CUDA 13 Pro Motion Capture)"
-            VALUE "FileVersion", "3.1.1.0"
+            VALUE "FileVersion", "3.1.2.0"
             VALUE "InternalName", "KinectMocapStudio"
             VALUE "OriginalFilename", "KinectMocapStudio.exe"
             VALUE "ProductName", "Kinect Mocap Studio"
-            VALUE "ProductVersion", "3.1.1"
+            VALUE "ProductVersion", "3.1.2"
         END
     END
     BLOCK "VarFileInfo"

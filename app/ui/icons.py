@@ -2,7 +2,7 @@
 
 Loads official ISC-licensed Lucide SVG icons from `assets/icons/*.svg`, tints `currentColor`
 from compiled DesignTokens at runtime, and renders razor-sharp 2x HiDPI QIcons with clean
-Normal and Disabled states.
+Normal/Disabled states and optional right-side optical gap for icon+text QPushButtons.
 """
 
 from __future__ import annotations
@@ -17,7 +17,7 @@ from PySide6.QtSvg import QSvgRenderer
 
 _ICONS_DIR = Path(__file__).resolve().parent.parent.parent / "assets" / "icons"
 _SVG_TEXT_CACHE: Dict[str, str] = {}
-_ICON_CACHE: Dict[Tuple[str, str, int, float], QIcon] = {}
+_ICON_CACHE: Dict[Tuple[str, str, int, float, int], QIcon] = {}
 
 
 def clear_icon_cache() -> None:
@@ -39,8 +39,13 @@ def render_lucide_pixmap(
     size: int = 16,
     stroke_width: float = 1.9,
     dpr: int = 2,
+    gap_right: int = 0,
 ) -> QPixmap:
-    """Render an official Lucide SVG icon into a crisp HiDPI QPixmap tinted to `color`."""
+    """Render an official Lucide SVG into a crisp HiDPI QPixmap tinted to `color`.
+
+    When `gap_right > 0`, adds transparent padding on the right edge so Qt QStyleSheetStyle
+    buttons always maintain a clean optical gap between icon and label text.
+    """
     raw = _load_svg_source(name)
     hx = color.name(QColor.HexRgb)
     tinted = raw.replace('stroke="currentColor"', f'stroke="{hx}"').replace(
@@ -50,8 +55,9 @@ def render_lucide_pixmap(
         tinted = tinted.replace("<svg", f'<svg stroke-opacity="{color.alphaF():.3f}"', 1)
 
     renderer = QSvgRenderer(QByteArray(tinted.encode("utf-8")))
-    px = int(round(size * dpr))
-    pm = QPixmap(px, px)
+    w_log = int(size) + max(0, int(gap_right))
+    h_log = int(size)
+    pm = QPixmap(w_log * dpr, h_log * dpr)
     pm.setDevicePixelRatio(float(dpr))
     pm.fill(Qt.transparent)
 
@@ -68,16 +74,21 @@ def studio_icon(
     color: QColor,
     size: int = 16,
     stroke_width: float = 1.9,
+    gap_right: int = 0,
 ) -> QIcon:
     """Return a cached HiDPI Lucide QIcon with crisp Normal, Active, and Disabled states."""
-    key = (name, color.name(QColor.HexArgb), int(size), round(float(stroke_width), 2))
+    key = (name, color.name(QColor.HexArgb), int(size), round(float(stroke_width), 2), int(gap_right))
     if key in _ICON_CACHE:
         return _ICON_CACHE[key]
 
-    pm_normal = render_lucide_pixmap(name, color, size=size, stroke_width=stroke_width, dpr=2)
+    pm_normal = render_lucide_pixmap(
+        name, color, size=size, stroke_width=stroke_width, dpr=2, gap_right=gap_right
+    )
     dim_col = QColor(color)
     dim_col.setAlpha(int(round(color.alpha() * 0.38)))
-    pm_disabled = render_lucide_pixmap(name, dim_col, size=size, stroke_width=stroke_width, dpr=2)
+    pm_disabled = render_lucide_pixmap(
+        name, dim_col, size=size, stroke_width=stroke_width, dpr=2, gap_right=gap_right
+    )
 
     ic = QIcon()
     ic.addPixmap(pm_normal, QIcon.Normal, QIcon.Off)

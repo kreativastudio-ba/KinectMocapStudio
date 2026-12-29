@@ -80,14 +80,14 @@ class ScrubberTrack(QWidget):
         self.update()
 
     def _frame_to_x(self, f: int) -> float:
-        pad = 10.0
+        pad = 5.0
         usable = max(1.0, self.width() - 2.0 * pad)
         if self._frame_count <= 1:
             return pad
         return pad + (f / (self._frame_count - 1)) * usable
 
     def _x_to_frame(self, x: float) -> int:
-        pad = 10.0
+        pad = 5.0
         usable = max(1.0, self.width() - 2.0 * pad)
         frac = np.clip((x - pad) / usable, 0.0, 1.0)
         return int(round(frac * (self._frame_count - 1)))
@@ -138,7 +138,7 @@ class ScrubberTrack(QWidget):
 
         p.fillRect(0, 0, w, h, t.qcolor("timeline.well"))
 
-        pad = 10
+        pad = 5
         track_y = 12
         track_h = 16
         p.setPen(Qt.NoPen)
@@ -222,8 +222,8 @@ class TimelineWidget(QWidget):
         self._current_frame = 0
 
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(10, 6, 10, 6)
-        layout.setSpacing(6)
+        layout.setContentsMargins(12, 8, 12, 8)
+        layout.setSpacing(8)
 
         self.track = ScrubberTrack(tokens)
         self.track.frame_changed.connect(self._on_track_frame)
@@ -231,6 +231,7 @@ class TimelineWidget(QWidget):
         layout.addWidget(self.track)
 
         ctrl = QHBoxLayout()
+        ctrl.setContentsMargins(0, 0, 0, 0)
         ctrl.setSpacing(6)
 
         self.btn_start = QPushButton()
@@ -247,11 +248,10 @@ class TimelineWidget(QWidget):
 
         for b in (self.btn_start, self.btn_prev, self.btn_next, self.btn_end):
             b.setObjectName("ghostBtn")
-            b.setFixedSize(30, 28)
+            b.setFixedSize(30, 30)
             b.setIconSize(QSize(15, 15))
-        self.btn_play.setFixedHeight(28)
-        self.btn_play.setMinimumWidth(78)
-        self.btn_play.setIconSize(QSize(15, 15))
+        self.btn_play.setFixedSize(88, 30)
+        self.btn_play.setIconSize(QSize(20, 15))
 
         self.btn_start.clicked.connect(lambda: self.seek(self.track.trim_in))
         self.btn_prev.clicked.connect(lambda: self.seek(self._current_frame - 1))
@@ -262,7 +262,7 @@ class TimelineWidget(QWidget):
         self.combo_speed = QComboBox()
         self.combo_speed.addItems(["0.25x", "0.5x", "1.0x", "1.5x"])
         self.combo_speed.setCurrentText("1.0x")
-        self.combo_speed.setFixedWidth(78)
+        self.combo_speed.setFixedSize(84, 30)
         self.combo_speed.currentTextChanged.connect(
             lambda txt: self.speed_changed.emit(float(txt.replace("x", "")))
         )
@@ -274,7 +274,7 @@ class TimelineWidget(QWidget):
         self.btn_out.setToolTip("Mark trim out [O]")
         for b in (self.btn_in, self.btn_out, self.btn_reset_trim):
             b.setObjectName("ghostBtn")
-            b.setFixedHeight(28)
+            b.setFixedHeight(30)
 
         self.btn_in.clicked.connect(lambda: self.track.set_trim(self._current_frame, self.track.trim_out))
         self.btn_out.clicked.connect(lambda: self.track.set_trim(self.track.trim_in, self._current_frame))
@@ -282,6 +282,8 @@ class TimelineWidget(QWidget):
 
         self.lbl_timecode = QLabel("00:00:00   F0000 / 0000   Trim 0–0")
         self.lbl_timecode.setObjectName("monoValue")
+        self.lbl_timecode.setFixedHeight(30)
+        self.lbl_timecode.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
 
         ctrl.addWidget(self.btn_start)
         ctrl.addWidget(self.btn_prev)
@@ -312,7 +314,7 @@ class TimelineWidget(QWidget):
         self.btn_prev.setIcon(studio_icon("step_prev", fg2, 15))
         self.btn_next.setIcon(studio_icon("step_next", fg2, 15))
         self.btn_end.setIcon(studio_icon("skip_end", fg2, 15))
-        self.btn_play.setIcon(studio_icon("pause" if self._playing else "play", fg1, 15))
+        self.btn_play.setIcon(studio_icon("pause" if self._playing else "play", fg1, 15, gap_right=5))
 
     def configure(
         self,

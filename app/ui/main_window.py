@@ -132,23 +132,28 @@ def _make_hairline() -> QFrame:
 
 def _make_section_heading(title: str, trailing_widget: Optional[QWidget] = None) -> QWidget:
     row = QWidget()
+    row.setFixedHeight(26)
     lay = QHBoxLayout(row)
-    lay.setContentsMargins(0, 2, 0, 2)
+    lay.setContentsMargins(0, 0, 0, 0)
     lay.setSpacing(6)
     lbl = QLabel(title)
     lbl.setObjectName("sectionHeading")
+    lbl.setAlignment(Qt.AlignLeft | Qt.AlignVCenter)
     lay.addWidget(lbl)
     lay.addStretch(1)
     if trailing_widget is not None:
-        lay.addWidget(trailing_widget)
+        lay.addWidget(trailing_widget, 0, Qt.AlignVCenter)
     return row
 
 
 def _add_kv_row(grid: QGridLayout, row: int, key: str, initial_val: str = "—") -> QLabel:
     k_lbl = QLabel(key)
     k_lbl.setObjectName("monoKey")
+    k_lbl.setFixedHeight(20)
+    k_lbl.setAlignment(Qt.AlignLeft | Qt.AlignVCenter)
     v_lbl = QLabel(initial_val)
     v_lbl.setObjectName("monoValue")
+    v_lbl.setFixedHeight(20)
     v_lbl.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
     grid.addWidget(k_lbl, row, 0)
     grid.addWidget(v_lbl, row, 1)
@@ -161,7 +166,19 @@ def _compact_combo(combo: QComboBox) -> QComboBox:
     combo.setMinimumContentsLength(10)
     combo.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
     combo.setMinimumWidth(0)
+    combo.setFixedHeight(30)
     return combo
+
+
+def _make_form_layout() -> QFormLayout:
+    f = QFormLayout()
+    f.setContentsMargins(0, 0, 0, 0)
+    f.setHorizontalSpacing(10)
+    f.setVerticalSpacing(8)
+    f.setFormAlignment(Qt.AlignLeft | Qt.AlignTop)
+    f.setLabelAlignment(Qt.AlignLeft | Qt.AlignVCenter)
+    f.setFieldGrowthPolicy(QFormLayout.ExpandingFieldsGrow)
+    return f
 
 
 def _set_obj_name(widget: QWidget, name: str) -> None:
@@ -186,9 +203,11 @@ class CollapsibleDrawer(QWidget):
 
         self.toggle_btn = QPushButton(_escape_qt_amp(title))
         self.toggle_btn.setObjectName("drawerBtn")
+        self.toggle_btn.setProperty("alignLeft", True)
+        self.toggle_btn.setFixedHeight(28)
         self.toggle_btn.setCheckable(True)
         self.toggle_btn.setChecked(expanded)
-        self.toggle_btn.setIconSize(QSize(15, 15))
+        self.toggle_btn.setIconSize(QSize(20, 15))
         self.toggle_btn.toggled.connect(self._on_toggled)
         lay.addWidget(self.toggle_btn)
 
@@ -207,7 +226,7 @@ class CollapsibleDrawer(QWidget):
 
     def _refresh_icon(self) -> None:
         ic_name = "chevron_down" if self.toggle_btn.isChecked() else "chevron_right"
-        self.toggle_btn.setIcon(studio_icon(ic_name, self.tokens.qcolor("color.text.secondary"), 15))
+        self.toggle_btn.setIcon(studio_icon(ic_name, self.tokens.qcolor("color.text.secondary"), 15, gap_right=5))
 
     def _on_toggled(self, checked: bool) -> None:
         self.body.setVisible(checked)
@@ -493,7 +512,7 @@ class MocapStudioWindow(QMainWindow):
         self._current_take_path: Optional[Path] = None
         self._all_takes = []
         self._drawers: List[CollapsibleDrawer] = []
-        self._icon_bindings: List[Tuple[QPushButton, str, str, int]] = []
+        self._icon_bindings: List[Tuple[QPushButton, str, str, int, int]] = []
         self._playback_frame = 0
         self._playback_speed = 1.0
         self._playing = False
@@ -529,13 +548,14 @@ class MocapStudioWindow(QMainWindow):
         super().showEvent(event)
         apply_windows11_fluent_chrome(self, self.tokens)
 
-    def _bind_icon(self, btn: QPushButton, icon_name: str, color_token: str, size: int = 14) -> None:
-        btn.setIconSize(QSize(size, size))
-        self._icon_bindings.append((btn, icon_name, color_token, size))
+    def _bind_icon(self, btn: QPushButton, icon_name: str, color_token: str, size: int = 15) -> None:
+        gap = 5 if bool(btn.text().strip()) else 0
+        btn.setIconSize(QSize(size + gap, size))
+        self._icon_bindings.append((btn, icon_name, color_token, size, gap))
 
     def _refresh_all_icons(self) -> None:
-        for btn, icon_name, color_token, size in self._icon_bindings:
-            btn.setIcon(studio_icon(icon_name, self.tokens.qcolor(color_token), size))
+        for btn, icon_name, color_token, size, gap in self._icon_bindings:
+            btn.setIcon(studio_icon(icon_name, self.tokens.qcolor(color_token), size, gap_right=gap))
         self._refresh_dynamic_icons()
 
     def _refresh_dynamic_icons(self) -> None:
@@ -546,13 +566,15 @@ class MocapStudioWindow(QMainWindow):
             (self.btn_mode_export, "export", "export"),
         ):
             tok = "color.text.primary" if self._mode == m_key else "color.text.secondary"
-            btn.setIcon(studio_icon(ic_name, self.tokens.qcolor(tok), 15))
+            btn.setIcon(studio_icon(ic_name, self.tokens.qcolor(tok), 15, gap_right=5))
         # Record button swaps between record dot and stop square
         rec_ic = "stop" if self.recorder.is_recording else "record"
-        self.btn_record.setIcon(studio_icon(rec_ic, self.tokens.qcolor("color.text.on-destructive"), 16))
+        self.btn_record.setIcon(
+            studio_icon(rec_ic, self.tokens.qcolor("color.text.on-destructive"), 16, gap_right=5)
+        )
         # Live Link swaps icon tint when live
         ll_tok = "color.status.danger.text" if self.btn_live_link.isChecked() else "color.text.secondary"
-        self.btn_live_link.setIcon(studio_icon("live_link", self.tokens.qcolor(ll_tok), 15))
+        self.btn_live_link.setIcon(studio_icon("live_link", self.tokens.qcolor(ll_tok), 15, gap_right=5))
 
     def set_theme_preferences(self, mode: Optional[str] = None, use_windows_accent: Optional[bool] = None) -> None:
         """Switch Dark/Light polarity or Studio/Windows 11 System accent live across all widgets & DWM chrome."""
@@ -654,7 +676,8 @@ class MocapStudioWindow(QMainWindow):
             btn.setObjectName("modeTab")
             btn.setCheckable(True)
             btn.setFocusPolicy(Qt.TabFocus)
-            btn.setIconSize(QSize(15, 15))
+            btn.setFixedHeight(30)
+            btn.setIconSize(QSize(20, 15))
             btn.setToolTip(tip)
             tb.addWidget(btn)
 
@@ -670,7 +693,7 @@ class MocapStudioWindow(QMainWindow):
             b = QPushButton(label)
             b.setObjectName("ghostBtn")
             b.setFocusPolicy(Qt.TabFocus)
-            b.setFixedHeight(28)
+            b.setFixedHeight(30)
             b.clicked.connect(lambda _=False, k=key: self.viewport.set_view_preset(k))
             tb.addWidget(b)
 
@@ -678,8 +701,9 @@ class MocapStudioWindow(QMainWindow):
 
         self.btn_layers = QPushButton("Layers")
         self.btn_layers.setObjectName("ghostBtn")
+        self.btn_layers.setProperty("hasMenu", True)
         self.btn_layers.setFocusPolicy(Qt.TabFocus)
-        self.btn_layers.setFixedHeight(28)
+        self.btn_layers.setFixedHeight(30)
         self._bind_icon(self.btn_layers, "layers", "color.text.secondary", 15)
         layers_menu = QMenu(self)
         self.act_mannequin = QAction("3D shaded mannequin", self, checkable=True, checked=True)
@@ -706,7 +730,7 @@ class MocapStudioWindow(QMainWindow):
         self.btn_monitors.setFocusPolicy(Qt.TabFocus)
         self.btn_monitors.setCheckable(True)
         self.btn_monitors.setChecked(True)
-        self.btn_monitors.setFixedHeight(28)
+        self.btn_monitors.setFixedHeight(30)
         self.btn_monitors.setToolTip("Show / hide RGB, Depth & Face monitor strip [M]")
         self._bind_icon(self.btn_monitors, "monitors", "color.text.secondary", 15)
         self.btn_monitors.toggled.connect(self._toggle_monitors)
@@ -718,9 +742,10 @@ class MocapStudioWindow(QMainWindow):
 
         self.btn_live_link = QPushButton("Live Link")
         self.btn_live_link.setObjectName("liveLinkBtn")
+        self.btn_live_link.setFocusPolicy(Qt.TabFocus)
         self.btn_live_link.setCheckable(True)
-        self.btn_live_link.setFixedHeight(28)
-        self.btn_live_link.setIconSize(QSize(15, 15))
+        self.btn_live_link.setFixedHeight(30)
+        self.btn_live_link.setIconSize(QSize(20, 15))
         self.btn_live_link.setToolTip(
             f"Stream live 30 FPS skeleton + 52 ARKit face channels to Blender 5.3 over UDP :{DEFAULT_LIVE_LINK_PORT}"
         )
@@ -729,7 +754,8 @@ class MocapStudioWindow(QMainWindow):
 
         self.btn_reconnect = QPushButton()
         self.btn_reconnect.setObjectName("ghostBtn")
-        self.btn_reconnect.setFixedSize(28, 28)
+        self.btn_reconnect.setFocusPolicy(Qt.TabFocus)
+        self.btn_reconnect.setFixedSize(30, 30)
         self.btn_reconnect.setToolTip("Reconnect Kinect v2 sensor")
         self._bind_icon(self.btn_reconnect, "refresh", "color.text.secondary", 15)
         self.btn_reconnect.clicked.connect(self._reconnect_kinect)
@@ -737,11 +763,15 @@ class MocapStudioWindow(QMainWindow):
 
         self.lbl_sensor_badge = QLabel("Kinect: Connecting")
         self.lbl_sensor_badge.setObjectName("statusWarn")
+        self.lbl_sensor_badge.setFixedHeight(30)
+        self.lbl_sensor_badge.setAlignment(Qt.AlignCenter)
         tb.addWidget(self.lbl_sensor_badge)
 
         gpu_txt = "RTX CUDA 13" if self.gpu_device == "cuda" else "CPU Mode"
         self.lbl_gpu_badge = QLabel(gpu_txt)
         self.lbl_gpu_badge.setObjectName("statusNeutral" if self.gpu_device == "cuda" else "statusWarn")
+        self.lbl_gpu_badge.setFixedHeight(30)
+        self.lbl_gpu_badge.setAlignment(Qt.AlignCenter)
         tb.addWidget(self.lbl_gpu_badge)
 
         # --- CENTRAL 3-ZONE WORKSPACE (Edge-to-Edge Hairline Panes, Zero Outer Box Clutter) ---
@@ -758,10 +788,10 @@ class MocapStudioWindow(QMainWindow):
         # LEFT RAIL: Searchable Take Library
         left_frame = QFrame()
         left_frame.setObjectName("railPane")
-        left_frame.setMinimumWidth(220)
+        left_frame.setMinimumWidth(224)
         left_frame.setMaximumWidth(272)
         left_lay = QVBoxLayout(left_frame)
-        left_lay.setContentsMargins(10, 10, 10, 10)
+        left_lay.setContentsMargins(12, 12, 12, 12)
         left_lay.setSpacing(8)
 
         btn_ref = QPushButton()
@@ -773,6 +803,7 @@ class MocapStudioWindow(QMainWindow):
         left_lay.addWidget(_make_section_heading("Takes", btn_ref))
 
         self.edit_take_filter = QLineEdit()
+        self.edit_take_filter.setFixedHeight(30)
         self.edit_take_filter.setPlaceholderText("Filter takes...")
         self.edit_take_filter.setClearButtonEnabled(True)
         self.edit_take_filter.textChanged.connect(self._apply_take_filter)
@@ -788,20 +819,23 @@ class MocapStudioWindow(QMainWindow):
         left_lay.addWidget(_make_hairline())
 
         take_btns = QHBoxLayout()
+        take_btns.setContentsMargins(0, 0, 0, 0)
         take_btns.setSpacing(6)
         self.btn_demo_take = QPushButton("Demo")
+        self.btn_demo_take.setFixedHeight(30)
         self.btn_demo_take.setToolTip("Generate a synthetic demo take")
         self._bind_icon(self.btn_demo_take, "plus", "color.text.secondary", 14)
         self.btn_demo_take.clicked.connect(self._create_demo_take)
 
         self.btn_solve_all = QPushButton("Solve all")
+        self.btn_solve_all.setFixedHeight(30)
         self.btn_solve_all.setToolTip("Batch-solve all unsolved RAW takes on GPU")
         self._bind_icon(self.btn_solve_all, "batch", "color.text.secondary", 14)
         self.btn_solve_all.clicked.connect(self._start_batch_solve)
 
         self.btn_del_take = QPushButton()
         self.btn_del_take.setObjectName("ghostBtn")
-        self.btn_del_take.setFixedSize(30, 28)
+        self.btn_del_take.setFixedSize(30, 30)
         self.btn_del_take.setToolTip("Delete selected take")
         self._bind_icon(self.btn_del_take, "trash", "color.text.secondary", 15)
         self.btn_del_take.clicked.connect(self._delete_selected_take)
@@ -886,10 +920,9 @@ class MocapStudioWindow(QMainWindow):
 
         lay.addWidget(_make_section_heading("Capture take"))
 
-        f = QFormLayout()
-        f.setSpacing(8)
-        f.setLabelAlignment(Qt.AlignLeft)
+        f = _make_form_layout()
         self.edit_take_name = QLineEdit()
+        self.edit_take_name.setFixedHeight(30)
         self.edit_take_name.setPlaceholderText("Auto (e.g. walk_01)")
         f.addRow("Take name", self.edit_take_name)
 
@@ -901,7 +934,8 @@ class MocapStudioWindow(QMainWindow):
 
         self.btn_record = QPushButton("Start recording  [F9]")
         self.btn_record.setObjectName("recordBtn")
-        self.btn_record.setIconSize(QSize(16, 16))
+        self.btn_record.setFixedHeight(38)
+        self.btn_record.setIconSize(QSize(21, 16))
         self.btn_record.clicked.connect(self.toggle_recording)
         lay.addWidget(self.btn_record)
 
@@ -911,6 +945,7 @@ class MocapStudioWindow(QMainWindow):
 
         lay.addWidget(_make_section_heading("Sensor telemetry"))
         tgrid = QGridLayout()
+        tgrid.setContentsMargins(0, 0, 0, 0)
         tgrid.setVerticalSpacing(6)
         tgrid.setHorizontalSpacing(8)
         self.lbl_stat_fps = _add_kv_row(tgrid, 0, "Capture rate", "0.0 fps")
@@ -924,17 +959,16 @@ class MocapStudioWindow(QMainWindow):
 
         drw_hw = CollapsibleDrawer("Audio, second camera & Live Link", self.tokens, expanded=False)
         self._drawers.append(drw_hw)
-        hf = QFormLayout()
-        hf.setSpacing(8)
+        hf = _make_form_layout()
 
         row_mic = QHBoxLayout()
         row_mic.setSpacing(6)
         self.combo_audio_mic = _compact_combo(QComboBox())
         self.btn_ref_mic = QPushButton()
         self.btn_ref_mic.setObjectName("ghostBtn")
-        self.btn_ref_mic.setFixedSize(28, 28)
+        self.btn_ref_mic.setFixedSize(30, 30)
         self.btn_ref_mic.setToolTip("Refresh audio inputs")
-        self._bind_icon(self.btn_ref_mic, "refresh", "color.text.secondary", 13)
+        self._bind_icon(self.btn_ref_mic, "refresh", "color.text.secondary", 14)
         self.btn_ref_mic.clicked.connect(self._populate_audio_mics)
         row_mic.addWidget(self.combo_audio_mic, 1)
         row_mic.addWidget(self.btn_ref_mic)
@@ -946,13 +980,15 @@ class MocapStudioWindow(QMainWindow):
         self.combo_cam2 = _compact_combo(QComboBox())
         self.combo_cam2.addItem("Disabled (Kinect only)", -1)
         self.btn_scan_cam2 = QPushButton("Scan")
-        self.btn_scan_cam2.setFixedWidth(52)
+        self.btn_scan_cam2.setFixedSize(56, 30)
         self.btn_scan_cam2.clicked.connect(self._scan_secondary_cameras)
         row_c2.addWidget(self.combo_cam2, 1)
         row_c2.addWidget(self.btn_scan_cam2)
         hf.addRow("2nd camera", row_c2)
 
         self.spin_ll_port = QSpinBox()
+        self.spin_ll_port.setFixedHeight(30)
+        self.spin_ll_port.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
         self.spin_ll_port.setRange(1024, 65535)
         self.spin_ll_port.setValue(DEFAULT_LIVE_LINK_PORT)
         hf.addRow("UDP port", self.spin_ll_port)
@@ -975,13 +1011,13 @@ class MocapStudioWindow(QMainWindow):
 
         lay.addWidget(_make_section_heading("GPU AI solver"))
 
-        sf = QFormLayout()
-        sf.setSpacing(8)
-        sf.setLabelAlignment(Qt.AlignLeft)
+        sf = _make_form_layout()
 
         self.combo_ai_backend = _compact_combo(QComboBox())
-        self.combo_ai_backend.addItems([AI_BACKEND_GVHMR, AI_BACKEND_RTMW, AI_BACKEND_KINECT])
-        self.combo_ai_backend.setCurrentText(AI_BACKEND_GVHMR)
+        self.combo_ai_backend.addItem("GVHMR + Kinect v2", AI_BACKEND_GVHMR)
+        self.combo_ai_backend.addItem("RTMW3D-x + Kinect v2", AI_BACKEND_RTMW)
+        self.combo_ai_backend.addItem("Kinect v2 Native", AI_BACKEND_KINECT)
+        self.combo_ai_backend.setCurrentIndex(0)
         sf.addRow("AI engine", self.combo_ai_backend)
 
         self.combo_target_fps = _compact_combo(QComboBox())
@@ -994,11 +1030,13 @@ class MocapStudioWindow(QMainWindow):
 
         self.btn_solve = QPushButton("Solve take on GPU")
         self.btn_solve.setObjectName("primaryBtn")
+        self.btn_solve.setFixedHeight(38)
         self._bind_icon(self.btn_solve, "solve", "color.text.on-action", 16)
         self.btn_solve.clicked.connect(self._start_solve)
         lay.addWidget(self.btn_solve)
 
         self.btn_cancel_solve = QPushButton("Cancel solve")
+        self.btn_cancel_solve.setFixedHeight(30)
         self.btn_cancel_solve.setVisible(False)
         self.btn_cancel_solve.clicked.connect(self._cancel_solve)
         lay.addWidget(self.btn_cancel_solve)
@@ -1015,8 +1053,7 @@ class MocapStudioWindow(QMainWindow):
 
         drw_tune = CollapsibleDrawer("Solver precision & options", self.tokens, expanded=False)
         self._drawers.append(drw_tune)
-        tf = QFormLayout()
-        tf.setSpacing(7)
+        tf = _make_form_layout()
 
         self.combo_preset = _compact_combo(QComboBox())
         self.combo_preset.addItems(["Cinematic Smooth", "Action / Fast Moves", "Raw / Minimal Filter"])
@@ -1028,24 +1065,31 @@ class MocapStudioWindow(QMainWindow):
         self.slider_depth_w.setValue(75)
         self.lbl_depth_w = QLabel("75%")
         self.lbl_depth_w.setObjectName("monoValue")
+        self.lbl_depth_w.setFixedWidth(34)
+        self.lbl_depth_w.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
         self.slider_depth_w.valueChanged.connect(lambda v: self.lbl_depth_w.setText(f"{v}%"))
         row_dw = QHBoxLayout()
+        row_dw.setSpacing(8)
         row_dw.addWidget(self.slider_depth_w, 1)
         row_dw.addWidget(self.lbl_depth_w)
         tf.addRow("Depth fusion", row_dw)
 
         self.spin_smooth = QSpinBox()
+        self.spin_smooth.setFixedHeight(30)
+        self.spin_smooth.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
         self.spin_smooth.setRange(1, 17)
         self.spin_smooth.setSingleStep(2)
         self.spin_smooth.setValue(9)
         tf.addRow("Smoothing", self.spin_smooth)
 
         self.spin_foot_spd = QDoubleSpinBox()
+        self.spin_foot_spd.setFixedHeight(30)
+        self.spin_foot_spd.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
         self.spin_foot_spd.setRange(0.05, 1.0)
         self.spin_foot_spd.setSingleStep(0.05)
         self.spin_foot_spd.setValue(0.32)
         self.spin_foot_spd.setSuffix(" m/s")
-        tf.addRow("Foot lock threshold", self.spin_foot_spd)
+        tf.addRow("Foot threshold", self.spin_foot_spd)
 
         self.chk_highres_hands = QCheckBox("1080p dual-scale 3D hand AI")
         self.chk_highres_hands.setChecked(True)
@@ -1079,12 +1123,15 @@ class MocapStudioWindow(QMainWindow):
         lay.addWidget(_make_hairline())
         lay.addSpacing(2)
 
-        # Take Health Diagnostics (Full untruncated bone names in clean 2-col table!)
+        # Take Health Diagnostics (Full untruncated bone names in clean 2-col table)
         self.lbl_health_grade = QLabel("Unsolved")
         self.lbl_health_grade.setObjectName("statusNeutral")
+        self.lbl_health_grade.setFixedHeight(22)
+        self.lbl_health_grade.setAlignment(Qt.AlignCenter)
         lay.addWidget(_make_section_heading("Take health", self.lbl_health_grade))
 
         hg = QGridLayout()
+        hg.setContentsMargins(0, 0, 0, 0)
         hg.setVerticalSpacing(6)
         hg.setHorizontalSpacing(8)
         self.lbl_m_floor = _add_kv_row(hg, 0, "Floor clearance", "—")
@@ -1097,12 +1144,13 @@ class MocapStudioWindow(QMainWindow):
         lay.addWidget(_make_hairline())
         lay.addSpacing(2)
 
-        # Instant CPU Polish Tools (<0.5s)
+        # Instant CPU Polish Tools (<0.5s) — Left-aligned for clean vertical icon columns!
         cpu_tag = QLabel("< 0.5s CPU")
         cpu_tag.setObjectName("mutedCaption")
         lay.addWidget(_make_section_heading("Instant polish", cpu_tag))
 
         pg = QGridLayout()
+        pg.setContentsMargins(0, 0, 0, 0)
         pg.setSpacing(6)
         polish_specs = [
             (0, 0, "floor", "Fix floor & skate", "Zero-penetration floor, ankle leveling & anti-snap leg IK", self._polish_floor_feet),
@@ -1115,6 +1163,9 @@ class MocapStudioWindow(QMainWindow):
         self._polish_buttons: List[QPushButton] = []
         for r, c, ic_name, label, tip, fn in polish_specs:
             b = QPushButton(_escape_qt_amp(label))
+            b.setObjectName("polishBtn")
+            b.setProperty("alignLeft", True)
+            b.setFixedHeight(32)
             b.setToolTip(tip)
             self._bind_icon(b, ic_name, "color.text.secondary", 15)
             b.clicked.connect(fn)
@@ -1134,6 +1185,7 @@ class MocapStudioWindow(QMainWindow):
 
         lay.addWidget(_make_section_heading("Active take"))
         eg_top = QGridLayout()
+        eg_top.setContentsMargins(0, 0, 0, 0)
         eg_top.setVerticalSpacing(6)
         eg_top.setHorizontalSpacing(8)
         self.lbl_export_take = _add_kv_row(eg_top, 0, "Take", "No take loaded")
@@ -1142,6 +1194,7 @@ class MocapStudioWindow(QMainWindow):
 
         self.btn_open_blender = QPushButton("Open in Blender 5.3")
         self.btn_open_blender.setObjectName("primaryBtn")
+        self.btn_open_blender.setFixedHeight(38)
         self._bind_icon(self.btn_open_blender, "blender", "color.text.on-action", 16)
         self.btn_open_blender.clicked.connect(self._export_and_open_blender)
         lay.addWidget(self.btn_open_blender)
@@ -1152,15 +1205,20 @@ class MocapStudioWindow(QMainWindow):
 
         lay.addWidget(_make_section_heading("Export formats"))
         eg = QGridLayout()
+        eg.setContentsMargins(0, 0, 0, 0)
         eg.setSpacing(6)
         self.btn_exp_bvh = QPushButton("Export .BVH")
+        self.btn_exp_bvh.setFixedHeight(32)
         self.btn_exp_bvh.clicked.connect(self._export_bvh_dialog)
         self.btn_exp_json = QPushButton("Export .mocap.json")
+        self.btn_exp_json.setFixedHeight(32)
         self.btn_exp_json.clicked.connect(self._export_json_dialog)
         self.btn_exp_fbx = QPushButton("Export RAGE .FBX")
+        self.btn_exp_fbx.setFixedHeight(32)
         self.btn_exp_fbx.setToolTip("Export animated 52-bone .FBX via headless Blender 5.3")
         self.btn_exp_fbx.clicked.connect(lambda: self._export_headless_blender("fbx"))
         self.btn_exp_glb = QPushButton("Export 3D .GLB")
+        self.btn_exp_glb.setFixedHeight(32)
         self.btn_exp_glb.setToolTip("Export animated glTF 2.0 (.glb) via headless Blender 5.3")
         self.btn_exp_glb.clicked.connect(lambda: self._export_headless_blender("glb"))
         eg.addWidget(self.btn_exp_bvh, 0, 0)
@@ -1170,6 +1228,7 @@ class MocapStudioWindow(QMainWindow):
         lay.addLayout(eg)
 
         self.btn_render_mp4 = QPushButton("Render side-by-side preview .MP4")
+        self.btn_render_mp4.setFixedHeight(32)
         self._bind_icon(self.btn_render_mp4, "film", "color.text.secondary", 15)
         self.btn_render_mp4.clicked.connect(self._export_preview_mp4)
         lay.addWidget(self.btn_render_mp4)
@@ -1184,8 +1243,7 @@ class MocapStudioWindow(QMainWindow):
 
         drw_exp = CollapsibleDrawer("Export & Blender 5.3 settings", self.tokens, expanded=False)
         self._drawers.append(drw_exp)
-        ef = QFormLayout()
-        ef.setSpacing(7)
+        ef = _make_form_layout()
         self.chk_exp_fingers = QCheckBox("Include 30 finger bones")
         self.chk_exp_fingers.setChecked(True)
         self.chk_exp_face = QCheckBox("Include 52 ARKit face blendshapes")
@@ -1203,6 +1261,7 @@ class MocapStudioWindow(QMainWindow):
         drw_exp.body_layout.addLayout(ef)
 
         self.btn_install_addon = QPushButton("Install permanent Blender 5.3 add-on")
+        self.btn_install_addon.setFixedHeight(32)
         self.btn_install_addon.clicked.connect(self._install_blender_addon)
         drw_exp.body_layout.addWidget(self.btn_install_addon)
         lay.addWidget(drw_exp)
@@ -1241,6 +1300,8 @@ class MocapStudioWindow(QMainWindow):
             self.viewport.set_hud("CAPTURE", "Kinect v2 live feed")
         elif self._active_reader is not None:
             self._render_review_frame(self._playback_frame)
+        else:
+            self.viewport.set_hud(mode.upper(), "Select a take from the Takes rail")
 
     def _toggle_monitors(self, visible: bool) -> None:
         self.mon_split.setVisible(visible)
@@ -1957,7 +2018,7 @@ class MocapStudioWindow(QMainWindow):
         self.chk_footlock.setChecked(s.enable_foot_lock)
 
     def _gather_solver_settings(self) -> SolverSettings:
-        backend = self.combo_ai_backend.currentText()
+        backend = str(self.combo_ai_backend.currentData() or AI_BACKEND_GVHMR)
         return SolverSettings(
             preset=self.combo_preset.currentText(),
             ai_backend=backend,

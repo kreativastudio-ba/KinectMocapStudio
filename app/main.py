@@ -20,6 +20,7 @@ from PySide6.QtGui import QIcon, QSurfaceFormat
 from PySide6.QtWidgets import QApplication
 
 from app.ui.main_window import MocapStudioWindow
+from app.ui.style import StudioProxyStyle
 from app.ui.theme import build_studio_qss
 from app.ui.tokens import DesignTokens
 
@@ -44,6 +45,7 @@ def main() -> int:
         Qt.HighDpiScaleFactorRoundingPolicy.PassThrough
     )
     app = QApplication(sys.argv)
+    app.setStyle(StudioProxyStyle())
     app.setApplicationName("Kinect Mocap Studio")
     app.setOrganizationName("Kreativa Studio")
     icon_path = PROJECT_ROOT / "assets" / "kinect_mocap.ico"
